@@ -89,6 +89,9 @@ export interface RouterContext {
       (name: "prompt", callback: (e: SessionPrompt) => Promise<void> | void): Promise<Registration>
       (name: "retry", callback: (e: SessionRetry) => Promise<void> | void): Promise<Registration>
       (name: "context", callback: (e: SessionContextHook) => Promise<void> | void): Promise<Registration>
+      // Every provider request and its answer: the only honest measure of a model's own time.
+      (name: "http.request", callback: (e: SessionHttpRequest) => Promise<void> | void): Promise<Registration>
+      (name: "http.response", callback: (e: SessionHttpResponse) => Promise<void> | void): Promise<Registration>
     }
   }
   // Where the router runs, and which project that is.
@@ -123,6 +126,21 @@ export interface SessionContextHook {
   messages?: readonly unknown[]
 }
 
+// A provider request on its way out, and its answer on the way back. The router reads nothing of
+// either: only the time between the two, and never the headers.
+export interface SessionHttpRequest {
+  sessionID?: string | undefined
+  kind?: string | undefined
+  request: Request
+}
+
+export interface SessionHttpResponse {
+  sessionID?: string | undefined
+  kind?: string | undefined
+  request: Request
+  response: Response
+}
+
 // Per-session bookkeeping for the execution that is running. `attemptAtSwitch`: opencode's attempt
 // counter never restarts within an execution (its first failure is attempt 2), so failures are
 // counted from the attempt of the last switch. `left`: models this execution already switched away
@@ -130,6 +148,11 @@ export interface SessionContextHook {
 // `chain`: retry handling runs one at a time per session.
 interface Turn {
   difficulty?: Difficulty | undefined
+  // How hard the work was classified as, turn after turn: a session's work never gets easier.
+  previous?: Difficulty | undefined
+  specialty?: string | undefined
+  // How often a model failed on this execution.
+  failures: number
   activeModel?: string | undefined
   modelStartedAt?: number | undefined
   busy: boolean
@@ -368,7 +391,7 @@ function createChooser(candidates: (mode?: RouteMode) => Promise<Candidates>, cf
 
 function createTurnBook(): TurnBook {
   const turns = new Map<string, Turn>()
-  const fresh = (): Turn => ({ busy: false, switches: 0, attemptAtSwitch: 1, left: new Map(), chain: Promise.resolve() })
+  const fresh = (): Turn => ({ failures: 0, busy: false, switches: 0, attemptAtSwitch: 1, left: new Map(), chain: Promise.resolve() })
   const of = (sid: string) => {
     let t = turns.get(sid)
     if (!t) turns.set(sid, (t = fresh()))
@@ -458,25 +481,25 @@ type Sessions = ReturnType<typeof createSessions>
 
 // How big each session is, and when it was last compacted.
 function createSizes(ctx: RouterContext, cfg: Config) {
-  const sizes = new Map<string, { tokens: number; at: number }>()
+  const sizes = new Map<string, { tokens: number; messages: number; at: number }>()
   const compactedAt = new Map<string, number>()
 
-  // The size of a session: what opencode recorded for its last request, or an estimate of
-  // the messages it would send.
-  async function of(sid: string, force = false) {
+  // How big a session is: what opencode recorded for its last request, or an estimate of the
+  // messages it would send. `tokens` is the size, `messages` how many there are.
+  async function of(sid: string, force = false): Promise<{ tokens: number; messages: number }> {
     const cached = sizes.get(sid)
-    if (!force && cached && Date.now() - cached.at < SIZE_TTL) return cached.tokens
+    if (!force && cached && Date.now() - cached.at < SIZE_TTL) return { tokens: cached.tokens, messages: cached.messages }
     try {
       const size = contextSize((await ctx.session.context({ sessionID: sid })) ?? [])
-      sizes.set(sid, { tokens: size.tokens, at: Date.now() })
-      return size.tokens
+      sizes.set(sid, { tokens: size.tokens, messages: size.messages, at: Date.now() })
+      return { tokens: size.tokens, messages: size.messages }
     } catch (e) {
       log(`WARN size of session ${sid} unknown: ${errorText(e).slice(0, 120)}`)
-      return cached?.tokens ?? 0
+      return { tokens: cached?.tokens ?? 0, messages: cached?.messages ?? 0 }
     }
   }
 
-  const remember = (sid: string, tokens: number) => sizes.set(sid, { tokens, at: Date.now() })
+  const remember = (sid: string, tokens: number) => sizes.set(sid, { tokens, messages: 0, at: Date.now() })
   const forget = (sid: string) => sizes.delete(sid)
 
   // Ask opencode for its own compaction of the session. It summarizes at the next step
@@ -559,9 +582,12 @@ function createSubagents(ctx: RouterContext, cfg: Config, candidates: (mode?: Ro
 function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
   return async function failover(e: SessionRetry, t: Turn, from: string, c: Failover, message: string) {
     const sid = e.sessionID
+    t.failures++
     recordPerformance({
       model: from,
-      outcome: c.klass === "quota" ? "quota" : "failure"
+      outcome: c.klass === "quota" ? "quota" : "failure",
+      difficulty: t.difficulty,
+      specialty: t.specialty,
     })
 
     const coolKey = c.scope === "provider" ? `${from.split("/")[0]}/*` : from
@@ -598,6 +624,41 @@ function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
   }
 }
 
+// A model's own time, kept apart from the time its tools take. A provider request is in flight
+// from the moment opencode sends it to the moment its answer arrives, and nothing a tool does
+// happens in between; whatever is left of a turn was the tools.
+function createTiming() {
+  const inflight = new Map<Request, { sid: string; at: number; kind?: string | undefined }>()
+  const total = new Map<string, number>()
+
+  const started = (e: SessionHttpRequest) => {
+    if (!e.sessionID) return
+    inflight.set(e.request, { sid: e.sessionID, at: Date.now(), kind: e.kind })
+  }
+
+  // The model's own time, since it started on this session. Titles, summaries and other
+  // auxiliary requests are left out: they are not the session's work.
+  const answered = (e: SessionHttpResponse) => {
+    const began = inflight.get(e.request)
+    inflight.delete(e.request)
+    if (!began || began.kind !== undefined && began.kind !== "primary") return
+    total.set(began.sid, (total.get(began.sid) ?? 0) + Math.max(0, Date.now() - began.at))
+  }
+
+  // The model's time so far, and the time its tools took, for the turn that is ending.
+  const split = (sid: string, startedAt: number | undefined, now = Date.now()) => {
+    const inference = total.get(sid) ?? 0
+    total.delete(sid)
+    const turn = startedAt === undefined ? undefined : now - startedAt
+    const tool = turn === undefined || inference <= 0 ? undefined : Math.max(0, turn - inference)
+    return { turn, inference, tool }
+  }
+
+  const forget = (sid: string) => total.delete(sid)
+
+  return { started, answered, split, forget }
+}
+
 function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: Sessions, sizes: Sizes, record: (id: string, accepted?: number, rejected?: number) => void) {
   const failover = createFailover(cfg, chooser, sessions)
 
@@ -610,13 +671,26 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     const model = await sessions.effectiveModel(info)
     if (!model || !(isFreeAuto(model) || (await sessions.onPick(sid, model, info)))) return
     const mode = isFreeAuto(model) ? virtualMode(model) : sessions.routeMode(info)
+    // How big the session is: a model that cannot hold it is not a candidate, and the size is
+    // one of the signals the work is classified from.
+    const size = await sizes.of(sid, true)
     t.difficulty = "medium"
     if (mode === "adaptive") {
       const prompt = optString(asObject(e.prompt).text)
       if (prompt !== undefined) {
-        const task = classifyTask(prompt)
+        // The message plus what the session already carries: its size, how long it has been
+        // running and what it has already failed at.
+        const task = classifyTask({
+          prompt,
+          tokens: size.tokens,
+          messages: size.messages,
+          failures: t.failures,
+          previous: t.previous,
+        })
+        t.previous = task.difficulty
         t.difficulty = task.difficulty
-        log(`adaptive ${sid}: difficulty=${task.difficulty} specialty=${task.specialty} tools=${task.needsTools}`)
+        t.specialty = task.specialty
+        log(`adaptive ${sid}: difficulty=${task.difficulty} complexity=${task.complexity} specialty=${task.specialty} tools=${task.needsTools} confidence=${task.confidence}`)
       } else {
         log(`adaptive ${sid}: prompt text unavailable`)
       }
@@ -627,8 +701,7 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     t.attemptAtSwitch = 1
     t.left.clear()
     const sticky = sessions.stickyOf(sid)
-    // How big the session is: a model that cannot hold it is not a candidate.
-    const need = await sizes.of(sid, true)
+    const need = size.tokens
     let choice = await chooser.choose(sid, [], mode, t.difficulty, need)
     if (choice.reason === "tooLarge") {
       // Nothing fits. OpenCode's own compaction makes room; then the session is weighed again.
@@ -669,10 +742,11 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
   // is not broken: what is needed is a model with room, or a smaller conversation.
   async function onTooLarge(e: SessionRetry, t: Turn, from: string, c: TooLarge) {
     const sid = e.sessionID
-    const need = c.requested ?? (await sizes.of(sid))
+    const need = c.requested ?? (await sizes.of(sid)).tokens
     // What the provider said it takes is remembered, so it is not asked for this again.
     record(from, c.accepted, c.requested)
-    recordPerformance({ model: from, outcome: "toobig" })
+    t.failures++
+    recordPerformance({ model: from, outcome: "toobig", difficulty: t.difficulty, specialty: t.specialty })
 
     const info = await sessions.info(sid)
     const mode = sessions.routeMode(info)
@@ -720,7 +794,7 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     // A request the prompt hook never routed (a command, say): pick now, or fail fast with no model.
     if (isFreeAuto(from)) {
       const mode = virtualMode(from)
-      const choice = await chooser.choose(sid, [], mode, t.difficulty, await sizes.of(sid))
+      const choice = await chooser.choose(sid, [], mode, t.difficulty, (await sizes.of(sid)).tokens)
       if (!choice.id) {
         log(`ERROR no free model available for ${sid}; free/auto left in place, the request will fail`)
         e.decision = { retry: false }
@@ -806,6 +880,7 @@ const plugin = {
     const candidates = createCandidates(ctx, cfg)
     const chooser = createChooser(candidates, cfg, limits)
     const turns = createTurnBook()
+    const timing = createTiming()
     const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, createSessions(ctx, chooser), sizes, record)
     const subagents = createSubagents(ctx, cfg, candidates)
     const timers = new Array<ReturnType<typeof setInterval>>()
@@ -840,6 +915,10 @@ const plugin = {
         if (!e.sessionID || !e.messages) return
         sizes.remember(e.sessionID, contextSize(e.messages).tokens)
       }),
+      // A model's own time: from the request going out to its answer coming back. Nothing a
+      // tool does happens in between, and nothing of the request itself is read.
+      await ctx.session.hook("http.request", (e) => timing.started(e)),
+      await ctx.session.hook("http.response", (e) => timing.answered(e)),
     ]
 
     // Whether a turn is running comes from events. If the stream ends, every session falls back to
@@ -854,6 +933,7 @@ const plugin = {
             if (ev.type === "session.deleted") {
               turns.drop(sid)
               sizes.forget(sid)
+              timing.forget(sid)
             }
             else if (ev.type === "session.execution.started") turns.begin(sid)
             else if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(ev.type)) {
@@ -865,14 +945,19 @@ const plugin = {
                   : undefined
 
               if (t.activeModel && outcome) {
+                // The whole turn, the model's own time and the tools' time are kept apart: a
+                // fast model buried in slow tools is not a slow model.
+                const { turn, inference, tool } = timing.split(sid, t.modelStartedAt)
                 recordPerformance({
                   model: t.activeModel,
                   outcome,
-                  durationMs: t.modelStartedAt
-                    ? Date.now() - t.modelStartedAt
-                    : undefined
+                  durationMs: turn,
+                  inferenceMs: inference > 0 ? inference : undefined,
+                  toolMs: tool,
+                  difficulty: t.difficulty,
+                  specialty: t.specialty,
                 })
-              }
+              } else timing.forget(sid)
 
               t.activeModel = undefined
               t.modelStartedAt = undefined

@@ -138,7 +138,13 @@ function agentDomain(agents: unknown[] | Error, applied: Array<{ id: string; mod
 function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact, agents }: FakeOptions = {}) {
   const state = new Map(Object.entries(sessions).map(([sid, s]) => [sid, structuredClone(s)]))
   const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>(), compactions: new Array<string>(), agents: new Array<{ id: string; model: unknown }>() }
-  const hooks: { prompt?: (e: SessionPrompt) => Promise<void> | void; retry?: (e: SessionRetry) => Promise<void> | void; context?: (e: unknown) => Promise<void> | void } = {}
+  const hooks: {
+  prompt?: (e: SessionPrompt) => Promise<void> | void
+  retry?: (e: SessionRetry) => Promise<void> | void
+  context?: (e: unknown) => Promise<void> | void
+  "http.request"?: (e: { sessionID?: string; kind?: string; request: Request }) => Promise<void> | void
+  "http.response"?: (e: { sessionID?: string; kind?: string; request: Request; response: Response }) => Promise<void> | void
+} = {}
   const disposed = new Array<string>()
   const feed = createFeed()
   const ctx: RouterContext = {
@@ -762,7 +768,7 @@ test("a failing event stream is logged and leaves every session not busy", async
 test("cleanup stops the event stream and disposes every hook", async () => {
   const p = await start()
   await p.cleanup?.()
-  assert.deepEqual(p.disposed.sort(), ["context", "prompt", "retry"])
+  assert.deepEqual(p.disposed.sort(), ["context", "http.request", "http.response", "prompt", "retry"])
   assert.equal(p.feed.aborted, true)
 })
 
@@ -1055,4 +1061,87 @@ test("the assignment is off when the config says so", async () => {
   await settle()
   assert.deepEqual(p.calls.agents, [], "no agent is touched")
   assert.doesNotMatch(logText(), /subagents:/)
+})
+
+// ---------- what the router records ----------
+
+// An http request pair: the request opencode sends, and the answer it reads back.
+const exchange = (sid: string, kind = "primary") => ({ sessionID: sid, kind, request: new Request("http://127.0.0.1:9/v1/chat/completions", { method: "POST" }), response: new Response("{}") })
+
+const perfEvents = () => {
+  const f = file("performance.jsonl")
+  return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []
+}
+
+test("a model's own time is kept apart from the time its tools take", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  // Two model requests and one tool in between them: 1000 + 2000 ms of model, 5000 ms of tools.
+  const first = exchange("s1")
+  await p.hooks["http.request"]?.(first)
+  await new Promise((r) => setTimeout(r, 60))
+  await p.hooks["http.response"]?.(first)
+  await new Promise((r) => setTimeout(r, 60))
+  const second = exchange("s1")
+  await p.hooks["http.request"]?.(second)
+  await new Promise((r) => setTimeout(r, 60))
+  await p.hooks["http.response"]?.(second)
+  await p.emit("session.execution.succeeded", "s1")
+
+  const events = perfEvents().filter((e) => e.model === "opencode/a-free")
+  assert.equal(events.length, 1)
+  const [event] = events as [Record<string, number>]
+  const turn = (event?.durationMs ?? 0), inference = (event?.inferenceMs ?? 0), tools = (event?.toolMs ?? 0)
+  assert.ok(turn >= 180, "the whole turn")
+  assert.ok(inference >= 120 && inference < 400, "the model's own time, both requests together")
+  assert.ok(tools >= 100 && tools < 400, "what was left of the turn was the tools")
+  assert.ok(turn >= inference + tools, "the turn is the sum of its parts")
+})
+
+test("a summary or title request is not counted as the session's model time", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  const compaction = exchange("s1", "compaction")
+  await p.hooks["http.request"]?.(compaction)
+  await new Promise((r) => setTimeout(r, 50))
+  await p.hooks["http.response"]?.(compaction)
+  await new Promise((r) => setTimeout(r, 50))
+  const primary = exchange("s1")
+  await p.hooks["http.request"]?.(primary)
+  await new Promise((r) => setTimeout(r, 50))
+  await p.hooks["http.response"]?.(primary)
+  await p.emit("session.execution.succeeded", "s1")
+
+  const event = perfEvents().find((e) => e.model === "opencode/a-free")
+  assert.ok(event)
+  assert.ok((event.inferenceMs ?? 0) < 100, "the compaction request is not the session's work")
+  assert.ok((event.toolMs ?? 0) > 0, "the rest of the turn is")
+})
+
+test("an interrupted turn is recorded as interrupted, not as a failure", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  await p.emit("session.execution.interrupted", "s1")
+  const events = perfEvents().filter((e) => e.model === "opencode/a-free")
+  assert.deepEqual(events.map((e) => e.outcome), ["interrupted"])
+})
+
+test("a failed request is recorded with the kind of work it was", async () => {
+  writeJSON("config.json", { maxSwitchesPerTurn: 6 })
+  const p = await start({ models: [listed("opencode/a-free"), listed("opencode/b-free"), listed("opencode/c-free")], sessions: { s1: { model: ref("free/adaptive") } } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  const current = pickOf(p, "s1")
+  const on = current ? `${current.providerID}/${current.id}` : "opencode/a-free"
+
+  const adaptive = await p.retry("s1", { model: on, type: "provider.rate-limit", message: "Rate limit exceeded", status: 429 })
+  assert.equal(adaptive.delay, 0, "a 15-minute wait is not waited out: the session moves on")
+  const second = perfEvents().find((e) => e.outcome === "failure")
+  assert.equal(second?.model, on)
+  // The prompt was one word, so the work was classified as simple and general.
+  assert.equal(second?.difficulty, "simple")
+  assert.equal(second?.specialty, "general")
 })
