@@ -98,6 +98,23 @@ test("a free.jsonc that does not load the plugin directory fails the install wit
   }
 })
 
+test("every module the plugin imports is installed, uninstalled and e2e-copied", () => {
+  // A module the plugin loads but the installer did not copy breaks a fresh install: opencode
+  // reports "Cannot find module" and the plugin never runs. This keeps the lists in step.
+  const index = fs.readFileSync(new URL("../src/plugin/index.ts", import.meta.url), "utf8")
+  const imported = [...new Set([...index.matchAll(/from "\.\.\/([a-z-]+\.mts)"/g)].map((m) => m[1]))]
+  assert.ok(imported.includes("agents.mts") && imported.includes("tokens.mts") && imported.includes("adaptive.mts"), "the router's modules")
+  assert.ok(imported.length >= 5, "the router loads its modules by relative path")
+
+  const read = (name: string) => fs.readFileSync(new URL(`../scripts/${name}`, import.meta.url), "utf8")
+  for (const m of imported) {
+    for (const [script, needle] of [["install.sh", `$repo/src/${m}`], ["e2e-failover.sh", `$repo/src/${m}`], ["e2e-token-limits.sh", `$repo/src/${m}`]] as const) {
+      assert.ok(read(script).includes(needle), `${script} does not copy ${m}`)
+    }
+    assert.ok(read("uninstall.sh").includes(`$dir/${m}`), `uninstall.sh does not remove ${m}`)
+  }
+})
+
 test("uninstall removes the plugin file and only an empty plugin directory", (t) => {
   const { root, dir } = setup(t)
   assert.equal(install(root, dir).status, 0)

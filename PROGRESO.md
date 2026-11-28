@@ -14,12 +14,12 @@ Opencode del host: v2.4.2. Plugin SDK instalado para tipos: `@opencode/plugin` 2
 | 0 | Investigación | Leer código, pruebas y docs; comprender diferencias con el fork original; investigar SDK/API de OpenCode 2.4.2; ejecutar pruebas de referencia | `[x]` |
 | 1 | Administración de tokens | Ventana real (`limit.input`/`limit.context`), estimación de contexto acumulado, límites aprendidos de errores del proveedor, no reintentar modelos que no caben | `[x]` |
 | 2 | Compactación inteligente | Usar compactación nativa (`session.compact`), compactar antes de cambiar a un modelo con ventana pequeña, no compactar de más, portabilidad entre proveedores | `[x]` |
-| 3 | Orquestación multiagente | Asignar modelos a subagentes nativos, repartir cuota entre proveedores, limitar recursion/profundidad, agente principal integra | `[ ]` |
-| 4 | Adaptive mejorado | Clasificación con contexto previo, especialidad, selección por calidad/velocidad/fiabilidad/ventana/disponibilidad, histéresis (no cambiar de modelo sin motivo) | `[~]` |
-| 5 | Estadísticas | Separar inferencia de herramientas, estadísticas por dificultad/especialidad, distinguir cuota/error/fallo, rotación de archivos, sin contenido privado | `[~]` |
-| 6 | Recuperación y estabilidad | Mantener failover HTTP/stream validado, cubrir subagentes y herramientas, continuación automática, sin bucles ni reintentos excesivos, nunca elegir modelo suspendido si hay alternativa | `[ ]` |
-| 7 | Privacidad y seguridad | Restricciones de proveedores por proyecto, allowlist de proveedores para código privado, nunca modelos de pago, sin credenciales | `[~]` |
-| 8 | Entrega | PROGRESO.md, INFORME_FINAL.md, CHANGELOG, README, plan de instalación/restauración | `[ ]` |
+| 3 | Orquestación multiagente | Asignar modelos a subagentes nativos, repartir cuota entre proveedores, limitar recursion/profundidad, agente principal integra | `[x]` |
+| 4 | Adaptive mejorado | Clasificación con contexto previo, especialidad, selección por calidad/velocidad/fiabilidad/ventana/disponibilidad, histéresis (no cambiar de modelo sin motivo) | `[x]` |
+| 5 | Estadísticas | Separar inferencia de herramientas, estadísticas por dificultad/especialidad, distinguir cuota/error/fallo, rotación de archivos, sin contenido privado | `[x]` |
+| 6 | Recuperación y estabilidad | Mantener failover HTTP/stream validado, cubrir subagentes y herramientas, continuación automática, sin bucles ni reintentos excesivos, nunca elegir modelo suspendido si hay alternativa | `[x]` |
+| 7 | Privacidad y seguridad | Restricciones de proveedores por proyecto, allowlist de proveedores para código privado, nunca modelos de pago, sin credenciales | `[x]` |
+| 8 | Entrega | PROGRESO.md, INFORME_FINAL.md, CHANGELOG, README, plan de instalación/restauración | `[~]` |
 
 ## 2. Tareas completadas
 
@@ -115,9 +115,17 @@ Ver tabla del plan. Etapas 1 y 2 completadas; las restantes en curso.
 | Momento | Comando | Resultado |
 |---|---|---|
 | Referencia inicial | `node --test test/*.test.ts` | 81 pruebas, 0 fallos |
-| Tras etapas 1-2 | `node --test test/*.test.ts` | **98 pruebas, 0 fallos** |
-| Tras etapas 1-2 | `npx tsc` (TypeScript 7 strict) | sin errores (la línea base tenía 12) |
+| Tras etapas 1-2 | `node --test test/*.test.ts` | 98 pruebas, 0 fallos |
+| Tras etapas 3 | `node --test test/*.test.ts` | 105 pruebas, 0 fallos |
+| Tras etapas 4-7 | `node --test test/*.test.ts` | **125 pruebas, 0 fallos** |
+| Tras etapas 1-7 | `npx tsc` (TypeScript 7 strict) | **sin errores** (la línea base tenía 12) |
 | Tras etapas 1-2 | `./scripts/e2e-token-limits.sh` | **PASS** (failover por límite de tokens, límite aprendido, sticky, fail-fast) |
+| Tras etapas 1-7 | `./scripts/e2e-token-limits.sh` | ver `INFORME_FINAL.md` (última ejecución registrada allí) |
+
+Distribución de las pruebas nuevas: `tokens.test.ts` (9), `agents.test.ts` (4),
+`adaptive.test.ts` (7), `performance.test.ts` (5) y 15 en `plugin.test.ts`
+(tamaño/compactación, límites aprendidos, subagentes, políticas de proyecto, tiempo de
+inferencia frente a herramientas).
 
 ## 7. Problemas encontrados
 
@@ -129,9 +137,26 @@ Ver tabla del plan. Etapas 1 y 2 completadas; las restantes en curso.
    (`scoring.mts`, `plugin/index.ts`, `rank.test.ts`). Corregidos todos.
 4. `messageTokens` debía incluir los tokens de salida: lo que genera el modelo permanece en la
    conversación y cuenta en la siguiente petición.
+5. El e2e con proveedores simulados costó más de lo previsto: opencode 2.4.2 **no materializa
+   proveedores declarados en la config** cuyo paquete npm (`@ai-sdk/openai-compatible`) no está
+   instalado, así que un proveedor falso nunca aparece en `model.list`. La solución fue apuntar el
+   proveedor integrado `opencode` a un endpoint local (`providers.opencode.settings.baseURL`) y
+   restringir `freeTier` a ese proveedor, para que ninguna petición salga del equipo.
+6. La asignación de subagentes y el refresco de ranking en segundo plano provocaron carreras con el
+   e2e (el ranking escrito a mano se sobrescribía). El e2e ahora espera al catálogo real y escribe su
+   ranking de dos modelos después.
 
 ## 8. Limitaciones conocidas
 
+- **El e2e con proveedores simulados necesita ~6 minutos** (una primera ejecución que sólo
+  refresca el ranking y descarga los leaderboards) y acceso a Hugging Face para esos leaderboards;
+  no realiza ninguna petición de IA real.
+- OpenCode 2.4.2 no materializa proveedores declarados en la config cuyo paquete npm no esté
+  instalado: para simular un endpoint hay que apuntar un proveedor integrado (p. ej. `opencode`) a
+  una dirección local.
+- Lo que opencode entrega al hook `retry` sobre el error del proveedor varía: el mensaje puede venir
+  sin el cuerpo de la respuesta, así que el límite aprendido sólo se registra cuando la cifra llega
+  como texto. El camino alternativo (cooldown + failover) siempre funciona.
 - `session.context()` da los tokens reales del último mensaje; sin ninguno (sesión nueva o sin
   respuestas) se estima por caracteres (4 por token + 15%).
 - La compactación nativa se aplica en el siguiente límite de paso: la petición en vuelo todavía

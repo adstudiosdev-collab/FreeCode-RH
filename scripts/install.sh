@@ -64,7 +64,7 @@ dir=$(cd "$dir" && pwd)
 # classification and its metrics live beside it, since opencode loads them by relative path.
 mkdir -p "$dir/plugin"
 cp "$repo/src/plugin/index.ts" "$dir/plugin/index.ts"
-cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$repo/src/tokens.mts" \
+cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$repo/src/tokens.mts" "$repo/src/agents.mts" \
    "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$dir/"
 rm -f "$dir/plugin.ts" "$dir/plugin.js" "$dir/lib.mjs" "$dir/rank.mjs"
 sed "s|@FREE_ROUTER_DIR@|$dir|" "$repo/bin/opencode-free" >"$dir/opencode-free"

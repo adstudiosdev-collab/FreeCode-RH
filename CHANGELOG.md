@@ -6,6 +6,43 @@ release. A `[minor]` or `[major]` marker in a commit subject picks the bump; oth
 
 ## Unreleased
 
+- **Only a model with room is offered a session.** The router weighs the session (opencode's own token
+  counts when it has them, an estimate when it does not), reads each model's real window
+  (`min(limit.input, limit.context)`, the number opencode compacts against) and leaves out any model
+  that cannot hold it. A Groq-style "tokens per minute (TPM): Limit 7000, Requested 46886" is read as
+  counts, remembered in `cache/token-limits.json` as that model's ceiling, and never offered a request
+  that big again. New: `contextHeadroom`, `learnLimits`, `src/tokens.mts`.
+- **Compaction is opencode's own.** When no free model can hold a session, the router asks opencode to
+  compact it (`ctx.session.compact`), once per session per `compact.cooldownMinutes`, and routes to the
+  largest window. A request that was too big moves to a model with room; when none has room, a small
+  window is left to opencode's own recovery and a per-minute allowance is compacted for the next turn
+  instead of being repeated. `free.jsonc` sets local `summary` compaction, since a provider checkpoint
+  cannot follow a session to another free provider.
+- **Subagents get free models of their own.** Every subagent without a model gets one, best candidate
+  first and from another provider while there are candidates, so parallel children do not share one
+  quota. Agents with a model, primary agents and "all" agents are never touched; a child session
+  running one of the router's free models is kept working like any other. New: `src/agents.mts`,
+  `agents` config, `free/adaptive` now classifies from the session as well as the message.
+- **`free/quality`, `free/efficient` and `free/adaptive` are declared** in `free.jsonc` (the code has
+  routed them since the fork began), with a `compaction` block and opencode's default `subagent_depth`.
+- **Metrics tell a model's time from its tools'.** `performance.jsonl` records the model's own time
+  (request out to answer in) apart from the turn's tool time, plus the difficulty and specialty of the
+  work, and rotates past 1 MiB. Only numbers are ever written.
+- **Per-project provider rules.** `projects` restricts providers by directory (a parent covers its
+  children) or project id; `allowProviders` is the strict form for private code.
+- **A model that is only a little better does not replace the one a session runs on** (hysteresis), and
+  the task classifier now reads the session's size, length, failures and previous difficulty, never
+  downgrading work that was complex.
+- `install.sh` copies and `uninstall.sh` removes every module the plugin loads; a new install was
+  missing `adaptive.mts`, `scoring.mts` and `performance.mts` and did not load at all.
+- `decodeModel` reads `limit.input` and `limit.output`; `classifyFailure` has a `tooLarge` decision for
+  requests that do not fit; `allCooling` chooses between failing and waiting when every eligible model
+  is cooling down.
+- New tests: `test/tokens.test.ts`, `test/agents.test.ts`, `test/adaptive.test.ts`,
+  `test/performance.test.ts`, plus plugin tests for compaction, learned limits, subagents, project
+  policies and the timing split. New e2e with simulated providers: `scripts/e2e-token-limits.sh`.
+  `npm run check` is now clean (it was not).
+
 ## 0.1.8 — 2026-10-26
 
 - Add OpenCode free model NixBench screening flow

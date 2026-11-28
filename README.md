@@ -17,6 +17,10 @@ You pick one model, `free/auto`, and the plugin does the rest:
   cooldown and the session moves to the next-ranked model. The interrupted task then continues automatically.
 - **Only free.** Free providers are an explicit allowlist, and each pick is re-checked against
   live provider data. Subscription plans that report a price of 0 are never used.
+- **Sized for the session.** A model that cannot hold the conversation is not offered it, and what a
+  provider says it can take is remembered instead of being discovered again with a failed request.
+- **Spread over providers.** Subagents get free models of their own, from different providers, so
+  parallel work does not empty one quota.
 
 ```
 $ opencode-free run "explain this repo"
@@ -53,6 +57,18 @@ opencode-free                 # TUI on free/auto
 opencode-free run "..."       # one-shot
 opencode-free acp             # ACP agent (Zed, JetBrains, bb, ...)
 ```
+
+### The models you can pick
+
+| Model | What it routes to |
+|---|---|
+| `free/auto` | the best generally ranked free model |
+| `free/nix` | only a model with a recorded NixBench run |
+| `free/quality` | the same free models, ranked for hard work |
+| `free/efficient` | ranked for speed and reliability |
+| `free/adaptive` | ranked by how hard the task in front of it is |
+
+All five stay sticky per session and fail over within their own ranking.
 
 ### NixBench-screened models
 
@@ -211,13 +227,50 @@ Everything is optional. Nested maps merge with the defaults key by key.
 |---|---|---|
 | `freeTier` | see table above | allowlist: provider → model globs; `"$zero"` = models priced 0 |
 | `excludeProviders` | `[]` | never use these, e.g. `["openrouter"]` for sensitive code |
+| `allowProviders` | `[]` | when set, only these providers are used at all (the strict switch for private code) |
+| `projects` | `{}` | per project, by directory (`"/srv/private"`, a parent covers its children) or `"project:<id>"`: `excludeProviders`, `allowProviders`, `minContext` |
 | `minContext` | `64000` | minimum context window |
 | `weights` | agent 0.35, webdev 0.35, text 0.15, AA coding 0.25, agentic 0.25, intelligence 0.15 | score weights |
 | `stealthScore` | `0.95` | score for unbenchmarked stealth models |
-| `cooldownMinutes` | quota 360, rate 10, server 5, unavailable 1440 | how long a failed model sits out, unless `retry-after` says longer |
+| `cooldownMinutes` | quota 360, rate 10, server 5, unavailable 1440, context 0 | how long a failed model sits out, unless `retry-after` says longer; `context` is a request that was too big for a model that is itself fine |
 | `maxSwitchesPerTurn` | `3` | failover budget per message |
 | `autoContinue` | `true` | retry the failed turn on the next model; `false` fails the turn instead and the next message uses the new model |
+| `allCooling` | `"fail"` | what to do when every eligible model is cooling down: fail the request, or wait for the one that frees up first |
 | `refreshHours` | `6` | re-rank when `ranking.json` is older than this |
+| `contextHeadroom` | `0.85` | the share of a model's window a request may fill before the router looks for another |
+| `learnLimits` | `true` | remember what each provider says it can take, and do not offer it more than that |
+| `compact` | `enabled` true, `whenNoneFit` true, `keepTokens` 15000, `assumeTokens` 40000, `cooldownMinutes` 5 | when the router may ask opencode for its own compaction |
+| `agents` | `enabled` true, `spreadProviders` true, `maxPerProvider` 1, `refreshMinutes` 15, roles below | which subagents the router gives a free model of their own |
+
+## Which models fit the session
+
+A session is weighed before a model is chosen for it:
+
+- **The window** is `min(limit.input, limit.context)`, the same number opencode plans its compaction
+  against. A model that cannot hold the session is not a candidate; a request may fill
+  `contextHeadroom` of it, and the rest is for the answer.
+- **The size** is what opencode recorded for the session's last request (its real token counts), or an
+  estimate of the messages it would send when there is none yet. Only the number is ever kept.
+- **What a provider says it takes** is remembered in `cache/token-limits.json`: a Groq-style
+  "tokens per minute (TPM): Limit 7000, Requested 46886" becomes a 7000-token ceiling for that model,
+  and it is not offered a request that big again.
+- **Nothing fits** → the router asks opencode for its own compaction (once per session per
+  `compact.cooldownMinutes`) and picks the model with the largest window. If even a compacted session
+  cannot fit, the request fails fast instead of being repeated against a model that never had room.
+- **A request that was too big** is not a broken model: when another free model has room, the session
+  moves to it; when none has, opencode's own recovery (compact and retry once) handles a small window,
+  and a per-minute token allowance is compacted for the next turn instead of being retried.
+
+## Subagents
+
+Subagents run in child sessions and inherit the parent's model when none is configured, so a parent on
+a small model drags them along and they all share one provider's quota. Every subagent **that has no
+model of its own** gets one of the router's free models instead, best candidate first, and from another
+provider while there are candidates: parallel children do not compete for the same quota. Agents that
+have a model, primary agents and agents that can run either way are never touched. The assignment is
+refreshed when the ranking moves or every `agents.refreshMinutes`; `router.log` records it as
+`subagents: general=… (research), …`. `free.jsonc` sets `experimental.subagent_depth` to opencode's
+default of 1, so a subagent cannot start another one.
 
 ## Failover in detail
 
@@ -228,10 +281,10 @@ retries:
 1. If the model is to blame, it goes on cooldown, until `retry-after` if the provider sends one,
    otherwise the default above. A quota message, a removed model, or an auth or permission rejection (401/403) fails over at once; a
    rate limit or a server error after the second try, or at once when the wait would be over a minute.
-   A context overflow, a cut-off answer or a content filter are not the model's fault and stay with
-   opencode.
-2. The session moves to the next-ranked model that isn't cooling down. If every model is cooling down, it
-   uses the one that frees up first.
+   A request that was too big is a case of its own (see above).
+2. The session moves to the next-ranked model that isn't cooling down and has room for the session. If
+   every model is cooling down, `allCooling` decides: fail the request, or wait for the one that frees
+   up first.
 3. opencode retries the same request on the new model straight away, in the same turn. The partial
    answer of a request cut off half-way stays in the conversation and the new model continues from it.
 
@@ -243,10 +296,13 @@ new model.
 in the session so far goes to the new model's provider, with that provider's data terms (see Privacy).
 
 Where you can see a switch: the model shown by the TUI, the model ACP clients report, `router.log`
-(`failover ...`) and `rank.mts --status`. There is no extra message in the conversation.
+(`failover ...`, `too large ...`, `compact ...`) and `rank.mts --status`. There is no extra message in
+the conversation.
 
 **Choosing a model yourself ends routing for that session.** After `/model` to anything but `free/auto`
-the router leaves the session and its errors alone; `/model free/auto` hands it back.
+the router leaves the session and its errors alone; `/model free/auto` hands it back. The one exception
+is a child session: a subagent running one of the router's free models is still kept working, because it
+was the router that gave it that model.
 
 ## bb
 
@@ -272,7 +328,21 @@ used for training:
   GLM Flash models and ModelScope's free inference.
 
 Don't point `free/auto` at confidential or client code. To narrow the pool, `ban` specific models in
-`pins.json` or list whole providers in `excludeProviders`. See [SECURITY.md](SECURITY.md).
+`pins.json`, list whole providers in `excludeProviders`, allow only some in `allowProviders`, or give a
+project its own rules under `projects`. A free tier is not a privacy guarantee: the router treats a
+free provider exactly like any other until you say otherwise. See [SECURITY.md](SECURITY.md).
+
+### What the router keeps about a session
+
+Only sizes and counts, never words:
+
+| File | What it holds |
+|---|---|
+| `state.json` | the model each session is on, cooldowns and 200 characters of a provider's error message |
+| `cache/token-limits.json` | what each provider said it can take, per model, for a week |
+| `performance.jsonl` | per model: outcomes, the model's own time, the tools' time, the difficulty and specialty of the work — and nothing else, rotated past 1 MiB |
+| `router.log` | picks, failovers, compactions and the same cut error messages; never a response body |
+| `cache/candidates.json` | model metadata without headers, bodies or provider settings |
 
 ## Troubleshooting
 
@@ -290,7 +360,14 @@ npm test                      # unit tests (no network, no opencode 2)
 npm run test:coverage         # same, plus coverage/lcov.info (Node 26+)
 npm run lint:sh               # shellcheck
 ./scripts/e2e-failover.sh     # real opencode 2 + a fake 429 provider: failover, stickiness, fail-fast
+./scripts/e2e-token-limits.sh # simulated providers only: token limits, learned ceilings, fail-fast
 ```
+
+`e2e-token-limits.sh` is the one that needs no provider keys and no network: it runs two fake
+OpenAI-compatible providers, one that answers 429 "tokens per minute" above a few thousand tokens and
+one with room, and checks that the request moves to the model with room, that what the provider said
+it takes is remembered, that the session stays there, and that a run with no eligible model fails at
+once.
 
 Every push to `master` that changes shipped code (`src`, `bin`, `templates`, the install scripts,
 `package.json`) is tagged and released automatically. Write entries under `## Unreleased` in

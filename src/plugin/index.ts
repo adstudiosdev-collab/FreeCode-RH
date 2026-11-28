@@ -423,7 +423,7 @@ const isFreeAuto = (id: string) => isVirtual(split(id))
 const metaPick = (info: SessionLike) => optString(asObject(asObject(info.metadata).freeRouter).pick)
 
 // Which model a session is on and which it is routed to; the two places the pick is kept.
-function createSessions(ctx: RouterContext, chooser: Chooser) {
+function createSessions(ctx: RouterContext, chooser: Chooser, candidates: (mode?: RouteMode) => Promise<Candidates>) {
   const stickyOf = (sid: string) => readState().sessions[sid]?.model
   const info = (sid: string) => ctx.session.get({ sessionID: sid })
   const routeMode = (value: SessionLike): RouteMode => ((): RouteMode => {
@@ -464,6 +464,22 @@ function createSessions(ctx: RouterContext, chooser: Chooser) {
     return false
   }
 
+  // A child session running one of the router's free models is ours to keep working: the subagent
+  // that created it was given that model by the router, or inherited one from its parent. A model
+  // the user chose with /model in a session of their own still ends routing, because a session
+  // with no parent is never one of these.
+  async function childOnPool(sid: string, model: string) {
+    let own: SessionLike | undefined
+    try {
+      own = await info(sid)
+    } catch {
+      return false
+    }
+    if (!own.parentID) return false
+    const { ids } = await candidates("general")
+    return ids.includes(model)
+  }
+
   // Move the session to `id` and remember it in both places the pick is kept. A session already on
   // `id` is not switched again: every switch is a line in its history.
   async function switchTo(sid: string, id: string, known?: SessionLike, mode: RouteMode = "general") {
@@ -474,7 +490,7 @@ function createSessions(ctx: RouterContext, chooser: Chooser) {
     if (metaPick(current) !== id || routeMode(current) !== mode) await ctx.session.update({ sessionID: sid, metadata: { ...current.metadata, freeRouter } })
   }
 
-  return { stickyOf, info, effectiveModel, onPick, switchTo, routeMode }
+  return { stickyOf, info, effectiveModel, onPick, childOnPool, switchTo, routeMode }
 }
 
 type Sessions = ReturnType<typeof createSessions>
@@ -809,7 +825,8 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
       e.decision = { retry: true, delay: 0 }
       return
     }
-    if (!(await sessions.onPick(sid, from))) return
+    // A session the router routed, or a child session running one of its free models.
+    if (!(await sessions.onPick(sid, from)) && !(await sessions.childOnPool(sid, from))) return
     const { error } = e
     const c = classifyFailure(
       { type: error.type, message: error.message, status: error.status, body: error.response?.body, attempt: Math.max(1, e.attempt - t.attemptAtSwitch), delay: e.decision.retry ? e.decision.delay : 0 },
@@ -881,7 +898,8 @@ const plugin = {
     const chooser = createChooser(candidates, cfg, limits)
     const turns = createTurnBook()
     const timing = createTiming()
-    const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, createSessions(ctx, chooser), sizes, record)
+    const sessions = createSessions(ctx, chooser, candidates)
+    const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, sessions, sizes, record)
     const subagents = createSubagents(ctx, cfg, candidates)
     const timers = new Array<ReturnType<typeof setInterval>>()
 

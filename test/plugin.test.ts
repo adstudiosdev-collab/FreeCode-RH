@@ -103,6 +103,8 @@ interface FakeOptions {
   compact?: (sessionID: string) => Promise<void>
   // The agents of this install, and the models the router gives them.
   agents?: unknown[] | Error
+  // Where this router runs, and which project that is.
+  location?: RouterContext["location"]
 }
 
 // The agent editor the router writes through: it reads every agent and updates the ones it is
@@ -135,7 +137,7 @@ function agentDomain(agents: unknown[] | Error, applied: Array<{ id: string; mod
   }
 }
 
-function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact, agents }: FakeOptions = {}) {
+function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact, agents, location }: FakeOptions = {}) {
   const state = new Map(Object.entries(sessions).map(([sid, s]) => [sid, structuredClone(s)]))
   const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>(), compactions: new Array<string>(), agents: new Array<{ id: string; model: unknown }>() }
   const hooks: {
@@ -187,6 +189,7 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
     },
     event: { subscribe: subscribe ?? feed.subscribe },
     ...(agents === undefined ? {} : { agent: agentDomain(agents, calls.agents) }),
+    ...(location === undefined ? {} : { location }),
   }
   return { ctx, calls, hooks, state, disposed, feed }
 }
@@ -575,8 +578,13 @@ test("a deleted parent or fork source is nobody's pick", async () => {
   })
   await p.prompt("child")
   await p.prompt("fork")
-  assert.equal(p.calls.switches.length, 0, "not ours: it runs on a model nobody picked")
-  assert.deepEqual(await p.retry("child", { model: "opencode/b-free" }), { retry: true, delay: 900_000 })
+  assert.equal(p.calls.switches.length, 0, "nothing is re-picked for it: the pick it came from is gone")
+  // A child session running one of the router's free models is still kept working: the subagent
+  // that created it was given that model by the router, so its failures are the router's business.
+  // (A model the user chose in a session of their own, with no parent, is not: see the test above.)
+  assert.deepEqual(await p.retry("child", { model: "opencode/b-free" }), IMMEDIATELY)
+  assert.equal(p.state.get("child")?.model?.id, "a-free", "it moved to the next free model")
+  assert.match(logText(), /failover child: opencode\/b-free -> opencode\/a-free/)
   await p.prompt("free")
   assert.equal(pickOf(p, "free")?.id, "a-free", "free/auto is ours whatever its parent")
   assert.doesNotMatch(logText(), /hook failed/)
@@ -1144,4 +1152,59 @@ test("a failed request is recorded with the kind of work it was", async () => {
   // The prompt was one word, so the work was classified as simple and general.
   assert.equal(second?.difficulty, "simple")
   assert.equal(second?.specialty, "general")
+})
+
+// ---------- stability and privacy ----------
+
+test("when every free model is cooling down, none of them is used", async () => {
+  const p = await start({ models: [listed("opencode/a-free")], sessions: { s1: {} } })
+  await p.prompt("s1")
+  // The only free model is spent: the error surfaces instead of going to a suspended model.
+  assert.deepEqual(await p.retry("s1", { type: "provider.quota", message: "Free usage exceeded", status: 429 }), { retry: false })
+  assert.match(logText(), /no alternative for s1; staying on opencode\/a-free/)
+
+  const alone = await start({ models: [], sessions: { s2: {} } })
+  await alone.prompt("s2")
+  assert.equal(alone.calls.switches.length, 0)
+  assert.match(logText(), /ERROR no free model available for s2/)
+
+  // Waiting for the one that frees up first is a choice, not the default.
+  writeJSON("config.json", { allCooling: "wait" })
+  const waiting = await start({ models: [listed("opencode/a-free")], sessions: { s3: {} } })
+  await waiting.prompt("s3")
+  writeJSON("state.json", { cooldowns: { "opencode/a-free": { until: Date.now() + 60000, klass: "quota" } }, sessions: {} })
+  await waiting.prompt("s3")
+  assert.equal(pickOf(waiting, "s3")?.id, "a-free", "with nothing else left, the soonest one is chosen")
+})
+
+test("a paid model is never picked, whatever the ranking says", async () => {
+  writeJSON("ranking.json", { models: [{ id: "openai/gpt" }, { id: "opencode/a-free" }] })
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  assert.equal(pickOf(p, "s1")?.id, "a-free", "the live free check drops the paid entry")
+  assert.equal(p.calls.switches.filter((s) => s.model.providerID === "openai").length, 0)
+})
+
+test("a project may allow fewer providers than the rest", async () => {
+  writeJSON("config.json", { projects: { "/srv/private": { excludeProviders: ["opencode"], allowProviders: ["nvidia"] } } })
+  const private_ = await start({
+    models: [listed("opencode/a-free"), listed("nvidia/b-free")],
+    sessions: { s1: {} },
+    location: { directory: "/srv/private/api", project: { id: "p1", directory: "/srv/private" } },
+  })
+  await private_.prompt("s1")
+  assert.match(logText(), /project policy: providers nvidia minus opencode/)
+  assert.equal(pickOf(private_, "s1")?.id, "b-free", "only the allowed provider is used here")
+
+  // Elsewhere the base config stands.
+  const p = await start({ models: [listed("opencode/a-free"), listed("nvidia/b-free")], sessions: { s2: {} } })
+  await p.prompt("s2")
+  assert.equal(pickOf(p, "s2")?.id, "a-free")
+})
+
+test("a session that cannot be read is not routed, and the failure is only logged", async () => {
+  const p = await start({ deleted: ["gone"], sessions: { gone: { model: ref("opencode/a-free") } } })
+  assert.deepEqual(await p.retry("gone", { model: "opencode/a-free" }), { retry: true, delay: 900_000 })
+  assert.match(logText(), /retry hook failed gone: no session gone/)
+  assert.equal(readState().sessions.gone, undefined, "and no pick is recorded for it")
 })
