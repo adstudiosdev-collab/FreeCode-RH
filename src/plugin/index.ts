@@ -12,6 +12,8 @@ import {
   largestWindow,
 } from "../tokens.mts"
 import type { Learned } from "../tokens.mts"
+import { assignAgents, agentOptions, agentId, isSubagent, hasModel, roleOf } from "../agents.mts"
+import type { AgentLike } from "../agents.mts"
 
 type RouteMode = "general" | "nixbench" | "quality" | "efficient" | "adaptive"
 
@@ -93,6 +95,19 @@ export interface RouterContext {
   location?: {
     directory?: string | undefined
     project?: { id?: string | undefined; directory?: string | undefined } | undefined
+  } | undefined
+  // The agents of this install, when opencode exposes them. The router gives subagents without a
+  // model of their own one of its free models; it never touches an agent that has one, and never a
+  // primary agent. OpenCode types its own editor; the router declares the small part it reads, so
+  // its transform stays generic and the two types never have to be spelled against each other.
+  agent?: {
+    // opencode answers with its own agent list; `data` holds them.
+    list(): Promise<{ data?: readonly AgentLike[] }>
+    transform(callback: (editor: {
+      list(): readonly AgentLike[]
+      update(id: unknown, update: (agent: AgentLike) => void): void
+    }) => void): Promise<Registration>
+    reload(): Promise<void>
   } | undefined
   event: {
     subscribe(options: { signal: AbortSignal }): AsyncIterable<{ type: string; data?: unknown }>
@@ -490,6 +505,55 @@ type Sizes = ReturnType<typeof createSizes>
 // How long a session's size is trusted before it is read again.
 const SIZE_TTL = 5000
 
+// Subagents run in child sessions and inherit the parent's model when none is configured, so they
+// all share the parent's provider and its quota. The router gives every subagent without a model
+// one of its own free models, spread over the providers, and refreshes the assignment when the
+// ranking moves or the cooldowns change.
+function createSubagents(ctx: RouterContext, cfg: Config, candidates: (mode?: RouteMode) => Promise<Candidates>) {
+  const domain = ctx.agent
+  if (!cfg.agents.enabled || !domain) return undefined
+  const api: NonNullable<RouterContext["agent"]> = domain
+  let applied = new Map<string, string>()
+  let at = 0
+
+  // Ids that are neither cooling down nor too small to be worth a subagent's work.
+  async function pool() {
+    const { ids } = await candidates("general")
+    const state = readState()
+    return ids.filter((id) => !coolingUntil(state, id))
+  }
+
+  async function refresh(reason: string) {
+    const agents = (await api.list()).data ?? []
+    const next = assignAgents(await pool(), agents, agentOptions(cfg))
+    if (!next.size) return
+    const moved = [...next].some(([id, model]) => applied.get(id) !== model)
+    if (!moved && Date.now() - at < cfg.agents.refreshMinutes * 60e3) return
+    applied = next
+    at = Date.now()
+    try {
+      const registration = await api.transform((editor) => {
+        for (const agent of editor.list()) {
+          const model = next.get(agentId(agent))
+          if (model === undefined || !isSubagent(agent) || hasModel(agent)) continue
+          editor.update(agentId(agent), (draft) => {
+            draft.model = toRef(model)
+          })
+        }
+      })
+      await api.reload()
+      const roles = [...next].map(([id, model]) => `${id}=${model}${roleOf(cfg.agents.roles, id) ? ` (${roleOf(cfg.agents.roles, id)})` : ""}`)
+      log(`subagents: ${roles.join(", ")} [${reason}]`)
+      return registration
+    } catch (e) {
+      log(`WARN subagent models not updated: ${errorText(e).slice(0, 160)}`)
+      return undefined
+    }
+  }
+
+  return { refresh }
+}
+
 // opencode's own retry keeps the model for the whole execution, so a failover switches the session's
 // model and tells opencode to retry right away on the new one.
 function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
@@ -739,14 +803,29 @@ const plugin = {
     }
 
     const sizes = createSizes(ctx, cfg)
-    const chooser = createChooser(createCandidates(ctx, cfg), cfg, limits)
+    const candidates = createCandidates(ctx, cfg)
+    const chooser = createChooser(candidates, cfg, limits)
     const turns = createTurnBook()
     const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, createSessions(ctx, chooser), sizes, record)
+    const subagents = createSubagents(ctx, cfg, candidates)
+    const timers = new Array<ReturnType<typeof setInterval>>()
 
-    const refreshTimer = setInterval(() => {
+    timers.push(setInterval(() => {
       void maybeRefresh(cfg, ctx).catch(() => {})
-    }, 5 * 60e3)
-    refreshTimer.unref()
+    }, 5 * 60e3))
+
+    // Subagents get their own models; a failed assignment is only logged.
+    if (subagents) {
+      try {
+        await subagents.refresh("setup")
+      } catch (e) {
+        log(`WARN subagent models not read: ${errorText(e).slice(0, 160)}`)
+      }
+      timers.push(setInterval(() => {
+        void subagents.refresh("timer").catch(() => {})
+      }, Math.max(1, cfg.agents.refreshMinutes) * 60e3))
+    }
+    for (const t of timers) t.unref()
 
     const registrations = [
       await ctx.session.hook("prompt", (e) => guarded("prompt", e.sessionID, () => onPrompt(e))),
@@ -815,7 +894,7 @@ const plugin = {
     })()
 
     return async () => {
-      clearInterval(refreshTimer)
+      for (const t of timers) clearInterval(t)
       events.abort()
       await Promise.all(registrations.map((r) => r.dispose()))
     }

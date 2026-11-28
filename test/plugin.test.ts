@@ -8,6 +8,8 @@ import os from "node:os"
 import path from "node:path"
 import type { SessionPrompt, SessionRetry } from "@opencode/plugin/promise/session"
 import type { RouterContext, SessionLike } from "../src/plugin/index.ts"
+// agents.mts is imported for its types only: it must not load lib.mts before FREE_ROUTER_DIR is set.
+import type { AgentLike } from "../src/agents.mts"
 
 const DIR = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "free-router-plugin-")))
 process.env.FREE_ROUTER_DIR = DIR
@@ -99,11 +101,43 @@ interface FakeOptions {
   // The messages of a session: what opencode would send for it.
   context?: (sessionID: string) => unknown[]
   compact?: (sessionID: string) => Promise<void>
+  // The agents of this install, and the models the router gives them.
+  agents?: unknown[] | Error
 }
 
-function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact }: FakeOptions = {}) {
+// The agent editor the router writes through: it reads every agent and updates the ones it is
+// given a model for.
+function agentDomain(agents: unknown[] | Error, applied: Array<{ id: string; model: unknown }>) {
+  const all: AgentLike[] = agents instanceof Error ? [] : (agents as AgentLike[])
+  const list = () => all.map((a) => structuredClone(a))
+  return {
+    list: async (): Promise<{ data?: readonly AgentLike[] }> => {
+      if (agents instanceof Error) throw agents
+      return { data: all }
+    },
+    transform: async (callback: (editor: {
+      list(): readonly AgentLike[]
+      update(id: unknown, update: (agent: AgentLike) => void): void
+    }) => void) => {
+      const editor = {
+        list,
+        update: (id: unknown, update: (agent: AgentLike) => void) => {
+          const found = all.find((a) => String(a.id) === String(id))
+          const draft: AgentLike = structuredClone(found ?? { id })
+          update(draft)
+          applied.push({ id: String(id), model: draft.model })
+        },
+      }
+      callback(editor)
+      return { dispose: async () => {} }
+    },
+    reload: async () => {},
+  }
+}
+
+function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact, agents }: FakeOptions = {}) {
   const state = new Map(Object.entries(sessions).map(([sid, s]) => [sid, structuredClone(s)]))
-  const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>(), compactions: new Array<string>() }
+  const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>(), compactions: new Array<string>(), agents: new Array<{ id: string; model: unknown }>() }
   const hooks: { prompt?: (e: SessionPrompt) => Promise<void> | void; retry?: (e: SessionRetry) => Promise<void> | void; context?: (e: unknown) => Promise<void> | void } = {}
   const disposed = new Array<string>()
   const feed = createFeed()
@@ -146,6 +180,7 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
       }) as RouterContext["session"]["hook"],
     },
     event: { subscribe: subscribe ?? feed.subscribe },
+    ...(agents === undefined ? {} : { agent: agentDomain(agents, calls.agents) }),
   }
   return { ctx, calls, hooks, state, disposed, feed }
 }
@@ -976,4 +1011,48 @@ test("the request a session is about to make is measured, even when its history 
   assert.deepEqual(await p.retry("s1", { type: "provider.invalid-request", message: "maximum context length is 131072 tokens", status: 400 }), IMMEDIATELY)
   assert.equal(pickOf(p, "s1")?.id, "b-free", "the measured request moves to the model with room")
   assert.doesNotMatch(logText(), /WARN size of session s1 unknown/, "the measured request is trusted, so the history is not read again")
+})
+
+// ---------- subagents ----------
+
+const AGENTS = [
+  { id: "general", mode: "subagent", description: "research and multi-step work" },
+  { id: "explore", mode: "subagent", description: "read-only search" },
+  { id: "reviewer", mode: "subagent", model: { providerID: "anthropic", id: "sonnet" } },
+  { id: "build", mode: "primary" },
+]
+
+test("subagents without a model get a free model of their own, spread over the providers", async () => {
+  writeJSON("ranking.json", { models: [{ id: "opencode/a-free" }, { id: "opencode/b-free" }, { id: "openrouter/c-free" }] })
+  const p = await start({ models: [...MODELS, listed("openrouter/c-free")], sessions: {}, agents: AGENTS })
+  await settle()
+  assert.deepEqual(
+    p.calls.agents.map((a) => [a.id, `${asObject(a.model).providerID}/${asObject(a.model).id}`]),
+    [["general", "opencode/a-free"], ["explore", "openrouter/c-free"]],
+    "the best candidate first, then the next one from another provider",
+  )
+  assert.match(logText(), /subagents: general=opencode\/a-free \(research\), explore=openrouter\/c-free \(research\) \[setup\]/)
+  assert.ok(!p.calls.agents.some((a) => a.id === "reviewer"), "a model of its own is never replaced")
+  assert.ok(!p.calls.agents.some((a) => a.id === "build"), "a primary agent keeps the session's routing")
+
+  // With nothing left to give, nothing is written.
+  const none = await start({ models: [], sessions: {}, agents: AGENTS })
+  await settle()
+  assert.deepEqual(none.calls.agents, [])
+  assert.doesNotMatch(logText(), /WARN subagent models/)
+})
+
+test("a subagent assignment that fails is only logged", async () => {
+  const p = await start({ models: MODELS, sessions: {}, agents: new Error("agents down") })
+  await settle()
+  assert.deepEqual(p.calls.agents, [])
+  assert.match(logText(), /WARN subagent models not read: agents down/)
+})
+
+test("the assignment is off when the config says so", async () => {
+  writeJSON("config.json", { agents: { enabled: false } })
+  const p = await start({ models: MODELS, sessions: {}, agents: AGENTS })
+  await settle()
+  assert.deepEqual(p.calls.agents, [], "no agent is touched")
+  assert.doesNotMatch(logText(), /subagents:/)
 })

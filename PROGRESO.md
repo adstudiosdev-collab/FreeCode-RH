@@ -12,13 +12,13 @@ Opencode del host: v2.4.2. Plugin SDK instalado para tipos: `@opencode/plugin` 2
 | # | Etapa | Contenido | Estado |
 |---|---|---|---|
 | 0 | Investigación | Leer código, pruebas y docs; comprender diferencias con el fork original; investigar SDK/API de OpenCode 2.4.2; ejecutar pruebas de referencia | `[x]` |
-| 1 | Administración de tokens | Ventana real (`limit.input`/`limit.context`), estimación de contexto acumulado, límites aprendidos de errores del proveedor, no reintentar modelos que no caben | `[ ]` |
-| 2 | Compactación inteligente | Usar compactación nativa (`session.compact`), compactar antes de cambiar a un modelo con ventana pequeña, no compactar de más, portabilidad entre proveedores | `[ ]` |
+| 1 | Administración de tokens | Ventana real (`limit.input`/`limit.context`), estimación de contexto acumulado, límites aprendidos de errores del proveedor, no reintentar modelos que no caben | `[x]` |
+| 2 | Compactación inteligente | Usar compactación nativa (`session.compact`), compactar antes de cambiar a un modelo con ventana pequeña, no compactar de más, portabilidad entre proveedores | `[x]` |
 | 3 | Orquestación multiagente | Asignar modelos a subagentes nativos, repartir cuota entre proveedores, limitar recursion/profundidad, agente principal integra | `[ ]` |
-| 4 | Adaptive mejorado | Clasificación con contexto previo, especialidad, selección por calidad/velocidad/fiabilidad/ventana/disponibilidad, histéresis (no cambiar de modelo sin motivo) | `[ ]` |
-| 5 | Estadísticas | Separar inferencia de herramientas, estadísticas por dificultad/especialidad, distinguir cuota/error/fallo, rotación de archivos, sin contenido privado | `[ ]` |
+| 4 | Adaptive mejorado | Clasificación con contexto previo, especialidad, selección por calidad/velocidad/fiabilidad/ventana/disponibilidad, histéresis (no cambiar de modelo sin motivo) | `[~]` |
+| 5 | Estadísticas | Separar inferencia de herramientas, estadísticas por dificultad/especialidad, distinguir cuota/error/fallo, rotación de archivos, sin contenido privado | `[~]` |
 | 6 | Recuperación y estabilidad | Mantener failover HTTP/stream validado, cubrir subagentes y herramientas, continuación automática, sin bucles ni reintentos excesivos, nunca elegir modelo suspendido si hay alternativa | `[ ]` |
-| 7 | Privacidad y seguridad | Restricciones de proveedores por proyecto, allowlist de proveedores para código privado, nunca modelos de pago, sin credenciales | `[ ]` |
+| 7 | Privacidad y seguridad | Restricciones de proveedores por proyecto, allowlist de proveedores para código privado, nunca modelos de pago, sin credenciales | `[~]` |
 | 8 | Entrega | PROGRESO.md, INFORME_FINAL.md, CHANGELOG, README, plan de instalación/restauración | `[ ]` |
 
 ## 2. Tareas completadas
@@ -75,30 +75,69 @@ Opencode del host: v2.4.2. Plugin SDK instalado para tipos: `@opencode/plugin` 2
 
 ## 3. Tareas pendientes
 
-Ver tabla del plan (etapas 1-8). Detalle de decisiones por etapa más abajo.
+Ver tabla del plan. Etapas 1 y 2 completadas; las restantes en curso.
 
 ## 4. Decisiones técnicas
 
 | Decisión | Motivo |
 |---|---|
 | Trabajar sobre la copia `free-router-dev.iRSGkH`, nunca sobre `opencode-free-router-runtime` | Es el router que sirve esta sesión |
-| Sin git en la copia: se versionará localmente (`git init` + commit por etapa) para poder restaurar | No hay VCS en la copia de desarrollo |
+| Sin git en la copia: se versiona localmente (`git init` + commit por etapa) para poder restaurar | No hay VCS en la copia de desarrollo |
 | Compactación: usar la nativa de OpenCode (`ctx.session.compact`) en lugar de una propia | Evita consumir cuota con resúmenes propios y es la capacidad nativa |
-| Política con todos los modelos enfriando: fallar cerrado (configurable) | Evita mandar el contexto a un modelo suspendido |
-| Proveedores simulados HTTP para pruebas de cuotas/stream/tokens | No consumir cuOTA real |
+| Política con todos los modelos enfriando: fallar cerrado (configurable `allCooling: "wait"`) | Evita mandar el contexto a un modelo suspendido |
+| Proveedores HTTP simulados para pruebas de cuotas/stream/tokens (`scripts/e2e-token-limits.sh`) | No consumir cuota real |
+| La ventana de un modelo es `min(limit.input, limit.context)`, igual que hace OpenCode | Una sola definición para el router y para la compactación |
+| Un error de tamaño registra el límite que declara el proveedor como techo duro del modelo | Es una cifra publicada, no una estimación |
+| Error de tamaño de ventana: no se cambia de modelo si ninguno cabe; OpenCode compacta y reintenta | Su recuperación nativa ya lo hace; una compactación propia sería duplicada |
+| Error de cuota por minuto (TPM/TPD): se compacta y el turno falla, no se reintenta | Ningún reintento puede entrar en el límite por minuto |
+| `install.sh`/`uninstall.sh`/`e2e` copian y borran todos los módulos de `src/` | Antes faltaban `adaptive.mts`, `scoring.mts` y `performance.mts`: una instalación nueva no cargaba el plugin |
+| `templates/free.jsonc` declara `auto`, `nix`, `quality`, `efficient`, `adaptive` y compactación local (`summary`) | El código ya los admitía; la instalación estable los tenía y la plantilla no |
 
 ## 5. Archivos modificados
 
-(_se rellena por etapa_)
+| Etapa | Archivo | Cambio |
+|---|---|---|
+| 1-2 | `src/tokens.mts` (nuevo) | Estimación de contexto, ventana real de un modelo, límites aprendidos (`cache/token-limits.json`), veredicto de encaje |
+| 1-2 | `src/lib.mts` | `limit.input/output` en `ModelInfo` y `decodeModel`; `parseTokenLimit`; decisión `tooLarge` en `classifyFailure`; secciones de config `contextHeadroom`, `learnLimits`, `compact`, `agents`, `projects`, `allCooling`, `allowProviders`, cooldown `context`; `projectPolicies`/`projectConfig` |
+| 1-2 | `src/plugin/index.ts` | Tamaño de sesión y compactación nativa (`createSizes`), elección con filtro de tamaño, `onTooLarge`, hook `context` para medir la petición, política de proyecto en `setup` |
+| 1-2 | `src/performance.mts` | Eventos enriquecidos (inferencia/herramientas, dificultad, especialidad), rotación a 1 MiB, ventana de 7 días |
+| 1-2 | `test/tokens.test.ts` (nuevo) | 9 pruebas de estimación, ventana, límites, proyectos y config |
+| 1-2 | `test/plugin.test.ts` | Falso con `context`/`compact`/hook `context`; 8 pruebas nuevas de tokens y compactación |
+| 1-2 | `test/lib.test.ts` | Expectativa de `decodeModel` ampliada a `limit.input`/`limit.output` (la fixture real los trae) |
+| 1-2 | `test/rank.test.ts`, `test/scripts.test.ts` | Tipado estricto y lista completa de módulos instalados/desinstalados |
+| 1-2 | `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/e2e-failover.sh` | Copiar/borrar los seis módulos de `src/` |
+| 1-2 | `scripts/e2e-token-limits.sh` (nuevo) | e2e con proveedores HTTP simulados: 429 TPM, failover, límite aprendido, sticky, fail-fast |
+| 1-2 | `templates/free.jsonc`, `templates/config.example.json` | Modos virtuales completos y claves de config nuevas |
+| 1-2 | `PROGRESO.md`, CHANGELOG pendiente | Este archivo |
 
 ## 6. Resultados de pruebas
 
-(_se rellena por etapa_)
+| Momento | Comando | Resultado |
+|---|---|---|
+| Referencia inicial | `node --test test/*.test.ts` | 81 pruebas, 0 fallos |
+| Tras etapas 1-2 | `node --test test/*.test.ts` | **98 pruebas, 0 fallos** |
+| Tras etapas 1-2 | `npx tsc` (TypeScript 7 strict) | sin errores (la línea base tenía 12) |
+| Tras etapas 1-2 | `./scripts/e2e-token-limits.sh` | **PASS** (failover por límite de tokens, límite aprendido, sticky, fail-fast) |
 
 ## 7. Problemas encontrados
 
-(_se rellena por etapa_)
+1. `install.sh` no copiaba `adaptive.mts`, `scoring.mts` ni `performance.mts` → una instalación nueva
+   no cargaba el plugin. Corregido (etapa 1-2).
+2. `templates/free.jsonc` sólo declaraba `auto` y `nix`, mientras el código ya enrutaba
+   `quality`, `efficient` y `adaptive`. Corregido.
+3. La línea base tenía 12 errores de tipos (`npx tsc`), todos en código del fork
+   (`scoring.mts`, `plugin/index.ts`, `rank.test.ts`). Corregidos todos.
+4. `messageTokens` debía incluir los tokens de salida: lo que genera el modelo permanece en la
+   conversación y cuenta en la siguiente petición.
 
 ## 8. Limitaciones conocidas
 
-(_se rellena por etapa_)
+- `session.context()` da los tokens reales del último mensaje; sin ninguno (sesión nueva o sin
+  respuestas) se estima por caracteres (4 por token + 15%).
+- La compactación nativa se aplica en el siguiente límite de paso: la petición en vuelo todavía
+  lleva el contexto completo, así que tras compactar se elige el modelo con la ventana más grande
+  disponible.
+- Las políticas por proyecto se resuelven con el proyecto donde se carga el router
+  (`ctx.location.project`), que es como ejecuta `opencode-free` (un servidor privado por directorio).
+- El límite aprendido de un proveedor se trata como techo por petición; un TPM real puede ser más
+  alto en otro momento, así que es una estimación conservadora.
