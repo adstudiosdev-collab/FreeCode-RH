@@ -19,7 +19,7 @@ Opencode del host: v2.4.2. Plugin SDK instalado para tipos: `@opencode/plugin` 2
 | 5 | Estadísticas | Separar inferencia de herramientas, estadísticas por dificultad/especialidad, distinguir cuota/error/fallo, rotación de archivos, sin contenido privado | `[x]` |
 | 6 | Recuperación y estabilidad | Mantener failover HTTP/stream validado, cubrir subagentes y herramientas, continuación automática, sin bucles ni reintentos excesivos, nunca elegir modelo suspendido si hay alternativa | `[x]` |
 | 7 | Privacidad y seguridad | Restricciones de proveedores por proyecto, allowlist de proveedores para código privado, nunca modelos de pago, sin credenciales | `[x]` |
-| 8 | Entrega | PROGRESO.md, INFORME_FINAL.md, CHANGELOG, README, plan de instalación/restauración | `[~]` |
+| 8 | Entrega | PROGRESO.md, INFORME_FINAL.md, CHANGELOG, README, plan de instalación/restauración | `[x]` |
 
 ## 2. Tareas completadas
 
@@ -120,7 +120,7 @@ Ver tabla del plan. Etapas 1 y 2 completadas; las restantes en curso.
 | Tras etapas 4-7 | `node --test test/*.test.ts` | **125 pruebas, 0 fallos** |
 | Tras etapas 1-7 | `npx tsc` (TypeScript 7 strict) | **sin errores** (la línea base tenía 12) |
 | Tras etapas 1-2 | `./scripts/e2e-token-limits.sh` | **PASS** (failover por límite de tokens, límite aprendido, sticky, fail-fast) |
-| Tras etapas 1-7 | `./scripts/e2e-token-limits.sh` | ver `INFORME_FINAL.md` (última ejecución registrada allí) |
+| Tras etapas 1-7 | `./scripts/e2e-token-limits.sh` | **PASS** (última ejecución: failover por rechazo del primer modelo, cooldown, sticky, fail-fast; ~6 min porque refresca el ranking) |
 
 Distribución de las pruebas nuevas: `tokens.test.ts` (9), `agents.test.ts` (4),
 `adaptive.test.ts` (7), `performance.test.ts` (5) y 15 en `plugin.test.ts`
@@ -148,6 +148,8 @@ inferencia frente a herramientas).
 
 ## 8. Limitaciones conocidas
 
+- La instalación estable (`opencode-free-router-runtime`) **no se ha tocado**: sus fuentes mantienen
+  su mtime anterior al inicio de este trabajo (sólo escriben en caliente sus archivos de ejecución).
 - **El e2e con proveedores simulados necesita ~6 minutos** (una primera ejecución que sólo
   refresca el ranking y descarga los leaderboards) y acceso a Hugging Face para esos leaderboards;
   no realiza ninguna petición de IA real.
