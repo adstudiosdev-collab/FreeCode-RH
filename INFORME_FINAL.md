@@ -174,7 +174,42 @@ Estado en disco: `state.json` (modelo por sesión, cooldowns), `ranking.json`,
 
 ## 4. Resultados de las pruebas
 
-(_completado con la última ejecución; ver también PROGRESO.md_)
+### Unitarias y de tipo
+
+| Comando | Resultado |
+|---|---|
+| `node --test test/*.test.ts` (línea base del fork) | 81 pruebas, 0 fallos |
+| `node --test test/*.test.ts` (esta versión) | **126 pruebas, 0 fallos** |
+| `npx tsc` (TypeScript 7, `strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`) | **sin errores** — la línea base tenía 12, todos en código del fork |
+| `npm run lint:sh` | **no ejecutado**: `shellcheck` no está instalado en este entorno (los scripts pasan `sh -n`) |
+
+Reparto de las 45 pruebas nuevas: `tokens.test.ts` (9), `agents.test.ts` (4), `adaptive.test.ts` (7),
+`performance.test.ts` (5), y 20 en `test/plugin.test.ts` (tamaño de sesión y compactación, límites
+aprendidos, subagentes, políticas de proyecto, tiempo de inferencia frente a herramientas, estabilidad
+y privacidad). Además, una prueba nueva comprueba que **cada módulo que importa el plugin se copia en
+`install.sh`, se borra en `uninstall.sh` y se copia en los dos e2e**: esa comprobación existía sólo
+porque un módulo faltante rompía la instalación.
+
+### End-to-end
+
+| Script | Resultado |
+|---|---|
+| `./scripts/e2e-token-limits.sh` (nuevo, proveedores simulados) | **PASS** — `ok token limit: opencode/seaglass-alpha-free -> opencode/tidepool-alpha-free (retried in the same run)`, `ok refused: … on cooldown and the session moved on`, `ok sticky: …`, `ok fail fast: exit 1 with no eligible model` |
+| `./scripts/e2e-failover.sh` (existente, opencode real + Zen) | **no ejecutado**: consume cuota real de Zen |
+
+### Pruebas que fallaron y por qué
+
+- La versión anterior del e2e con proveedores simulados fallaba porque opencode 2.4.2 no materializa
+  un proveedor declarado en la config cuyo paquete npm no está instalado. Se resolvió apuntando el
+  proveedor integrado `opencode` a un endpoint local y restringiendo `freeTier` a ese proveedor, de
+  modo que ninguna petición sale del equipo. Queda documentado en PROGRESO.md.
+- La expectativa de `decodeModel` en `test/lib.test.ts` cambió a propósito: ahora también lee
+  `limit.input` y `limit.output`, que la fixture real trae. La comprobación equivalente (el contexto)
+  se conserva.
+- La prueba "un padre borrado no es el modelo de nadie" cambió a propósito: una sesión hija que corre
+  un modelo libre del router ahora sí se mantiene viva (failover incluido), porque fue el router quien
+  le dio ese modelo. La comprobación equivalente — una sesión propia del usuario sin padre queda
+  intacta — está en la prueba anterior.
 
 ---
 
@@ -198,7 +233,10 @@ Estado en disco: `state.json` (modelo por sesión, cooldowns), `ranking.json`,
 - **`npm run lint:sh` no se ha podido ejecutar**: `shellcheck` no está instalado en este entorno. Los
   scripts pasan `sh -n` (sintaxis) y el e2e se ejecuta de verdad.
 - **No se ha probado contra la instalación estable.** El e2e nuevo usa únicamente proveedores
-  simulados; el e2e antiguo (`e2e-failover.sh`) necesita red y modelos reales de Zen.
+  simulados (ninguna petición de IA sale del equipo) y pasa; el e2e antiguo
+  (`e2e-failover.sh`) necesita red y modelos reales de Zen, así que no se ejecutó.
+- **El e2e simulado tarda unos seis minutos**, porque su primera ejecución refresca el ranking y
+  descarga los leaderboards de LMArena. No realiza peticiones de IA, pero sí esa descarga.
 
 ---
 
@@ -264,9 +302,14 @@ Opción B — desde el repo del fork (`git checkout` de la versión anterior):
 `/mnt/d/Proyectos/Programas/opencode-free-router` conserva el historial; la versión estable
 corresponde al último commit antes de este trabajo (`91bb4a3` o el que marque `git log`).
 
-Opción C — desde esta copia de desarrollo: el estado inicial está en el commit `94b3cc8`
-(`git checkout 94b3cc8 -- src test templates scripts`), y cada etapa tiene su commit:
-`dd5c9cd` (etapas 1-2), `b5661b1` (etapa 3).
+Opción C — desde esta copia de desarrollo. El estado inicial está en el commit `94b3cc8` y cada
+etapa tiene el suyo, así que se puede volver a cualquiera:
+
+```sh
+git checkout 94b3cc8 -- src test templates scripts   # estado inicial del fork
+git checkout dd5c9cd -- src test templates scripts   # tras las etapas 1-2
+git log --oneline                                    # todas las etapas
+```
 
 Si algo quedara a medias, basta con reinstalar la versión anterior: ninguna mejora nueva escribe en
 sitios que la anterior no conozca salvo `cache/token-limits.json`, que se puede borrar sin más.
