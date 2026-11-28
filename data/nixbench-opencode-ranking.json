@@ -1,0 +1,567 @@
+{
+  "attempted": [
+    {
+      "at": "2026-10-27T02:44:23Z",
+      "id": "opencode/minimax-m3.1-flash-free",
+      "runId": "40440109752",
+      "status": "runner-failed"
+    },
+    {
+      "at": "2026-10-27T02:46:09Z",
+      "id": "opencode/ll-alpha-free",
+      "runId": "40440274849",
+      "status": "runner-failed"
+    },
+    {
+      "at": "2026-10-27T07:55:56Z",
+      "id": "opencode/deepseek-v4.1-flash-free",
+      "retryAfter": "2026-10-28T07:55:56Z",
+      "runId": "40466385376",
+      "status": "deferred"
+    },
+    {
+      "at": "2026-10-27T12:05:22Z",
+      "id": "opencode/beam-free",
+      "retryAfter": "2026-10-28T12:05:22Z",
+      "runId": "40492971806",
+      "status": "deferred"
+    },
+    {
+      "at": "2026-10-30T12:02:05Z",
+      "id": "opencode/big-pickle",
+      "retryAfter": "2026-10-31T12:02:05Z",
+      "runId": "41049612533",
+      "status": "deferred"
+    },
+    {
+      "at": "2026-10-31T11:54:23Z",
+      "id": "opencode/mimo-v2.6-flash-free",
+      "runId": "41196043314",
+      "status": "runner-failed"
+    },
+    {
+      "at": "2026-11-03T14:07:44Z",
+      "id": "opencode/pulse-alpha-free",
+      "retryAfter": "2026-11-04T14:07:44Z",
+      "runId": "41640469651",
+      "status": "deferred"
+    },
+    {
+      "at": "2026-11-06T13:54:01Z",
+      "id": "opencode/glm-5.3-flash-free",
+      "retryAfter": "2026-11-07T13:54:01Z",
+      "runId": "42223944286",
+      "status": "deferred"
+    },
+    {
+      "at": "2026-11-11T15:14:34Z",
+      "id": "opencode/nemotron-3.5-super-vl-free",
+      "runId": "43024835954",
+      "status": "runner-failed"
+    },
+    {
+      "at": "2026-11-20T15:00:00Z",
+      "id": "opencode/flint-40b-free",
+      "retryAfter": "2026-11-21T15:00:00Z",
+      "runId": "44752914950",
+      "status": "deferred"
+    },
+    {
+      "at": "2026-11-21T13:51:18Z",
+      "id": "opencode/longcat-2.5-free",
+      "retryAfter": "2026-11-22T13:51:18Z",
+      "runId": "44910252097",
+      "status": "deferred"
+    },
+    {
+      "at": "2026-11-26T18:21:29Z",
+      "id": "opencode/seaglass-alpha-free",
+      "retryAfter": "2026-11-27T18:21:29Z",
+      "runId": "45852611248",
+      "status": "deferred"
+    }
+  ],
+  "availableModels": [
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-11-26",
+      "contextTokens": 1048576,
+      "id": "opencode/seaglass-alpha-free",
+      "name": "Seaglass Alpha Free",
+      "releaseDate": "2026-11-26"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-11-18",
+      "contextTokens": 1048576,
+      "id": "opencode/tidepool-alpha-free",
+      "name": "Tidepool Alpha Free",
+      "releaseDate": "2026-11-18"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-11-16",
+      "contextTokens": 1048576,
+      "id": "opencode/hy4-flash-free",
+      "name": "Hy4 flash Free",
+      "releaseDate": "2026-11-16"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-11-06",
+      "contextTokens": 262144,
+      "id": "opencode/iceman-free",
+      "name": "Iceman Free",
+      "releaseDate": "2026-11-06"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-10-21",
+      "contextTokens": 262144,
+      "id": "opencode/flint-40b-free",
+      "name": "Flint 40B Free",
+      "releaseDate": "2026-10-21"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-10-17",
+      "contextTokens": 200000,
+      "id": "opencode/deepseek-v4.1-flash-free",
+      "name": "DeepSeek V4.1 Flash Free",
+      "releaseDate": "2026-10-17"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-10-15",
+      "contextTokens": 1048576,
+      "id": "opencode/nemotron-3.5-super-vl-free",
+      "name": "Nemotron 3.5 Super VL Free",
+      "releaseDate": "2026-10-15"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-10-16",
+      "contextTokens": 1048576,
+      "id": "opencode/beam-free",
+      "name": "Beam Free",
+      "releaseDate": "2026-10-05"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-09-22",
+      "contextTokens": 200000,
+      "id": "opencode/mimo-v2.6-flash-free",
+      "name": "MiMo-V2.6-Flash Free",
+      "releaseDate": "2026-09-22"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-08-11",
+      "contextTokens": 262144,
+      "id": "opencode/nemotron-3.5-lightning-free",
+      "name": "Nemotron 3.5 Lightning Free",
+      "releaseDate": "2026-08-11"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2025-10-17",
+      "contextTokens": 200000,
+      "id": "opencode/big-pickle",
+      "name": "Big Pickle",
+      "releaseDate": "2025-10-17"
+    }
+  ],
+  "benchmark": {
+    "agent": "OpenCode v2 using the opencode provider with read/edit/glob/grep and Bubblewrap shell; shell network disabled, environment cleared, external file access denied",
+    "corpusDigest": "e08d50418427c4e73ea8f45b0ae7fbbf6e4db7d81f48fb0581f1774adf083531",
+    "corpusId": "nixbench-public",
+    "corpusStatus": "calibrating",
+    "corpusVersion": "3.2.0",
+    "excludedTasks": [
+      "boot-hook-marker-survives-reboot",
+      "firewall-nftables-forwarding-silently-dropped",
+      "state-directory-ownership-after-hardening"
+    ],
+    "interpretation": "screening-only",
+    "name": "NixBench",
+    "repository": "https://github.com/maximilianpw/nixbench",
+    "revision": "290eb8c18d4a0833fcc3746662ff08766102232c",
+    "scope": "NixBench public corpus tasks supported by GitHub-hosted runners; KVM-dependent tasks omitted",
+    "taskCount": 18
+  },
+  "candidateOrdering": {
+    "benchmarkOrder": [
+      "opencode/deepseek-v4.1-flash-free",
+      "opencode/mimo-v2.6-flash-free",
+      "opencode/glm-5.3-flash-free",
+      "opencode/nemotron-3.5-super-vl-free",
+      "opencode/flint-40b-free",
+      "opencode/nemotron-3-ultra-free",
+      "opencode/nemotron-3.5-lightning-free"
+    ],
+    "limitedEvidenceNext": [
+      "opencode/big-pickle"
+    ],
+    "sparseEvidenceFirst": [
+      "opencode/beam-free"
+    ],
+    "unlistedModels": "treated as lacking a curated coding-agent benchmark and screened before benchmarked candidates"
+  },
+  "catalog": {
+    "retrievedAt": "Fri, 27 Nov 2026 15:40:51 GMT",
+    "url": "https://models.dev/api.json"
+  },
+  "currentModel": "opencode/hy4-flash-free",
+  "generatedAt": "2026-11-27T15:40:51Z",
+  "models": [
+    {
+      "completedAt": "2026-11-24T17:37:44.532272+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/hy4-flash-free",
+      "maxScore": 1800.0,
+      "passedTasks": 12,
+      "runId": "20261124T162955Z-f9cb5397",
+      "score": 1685.0,
+      "scoreRate": 0.936111,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-11-08T12:24:51.938198+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/glm-5.3-flash-free",
+      "maxScore": 1800.0,
+      "passedTasks": 13,
+      "runId": "20261108T122320Z-cb5a80dc",
+      "score": 1635.0,
+      "scoreRate": 0.908333,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-11-07T11:57:14.986610+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/iceman-free",
+      "maxScore": 1800.0,
+      "passedTasks": 10,
+      "runId": "20261107T111056Z-eb93c216",
+      "score": 1610.0,
+      "scoreRate": 0.894444,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-11-01T12:18:31.570617+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/big-pickle",
+      "maxScore": 1800.0,
+      "passedTasks": 12,
+      "runId": "20261101T120301Z-921fe61d",
+      "score": 1600.0,
+      "scoreRate": 0.888889,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-10-28T12:13:04.526596+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/deepseek-v4.1-flash-free",
+      "maxScore": 1800.0,
+      "passedTasks": 11,
+      "runId": "20261028T114049Z-51685063",
+      "score": 1600.0,
+      "scoreRate": 0.888889,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-11-05T14:02:47.714253+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/pulse-alpha-free",
+      "maxScore": 1800.0,
+      "passedTasks": 12,
+      "runId": "20261105T133037Z-edf35199",
+      "score": 1560.0,
+      "scoreRate": 0.866667,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-11-07T13:02:26.044080+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/iceman-free",
+      "maxScore": 1800.0,
+      "passedTasks": 9,
+      "runId": "20261107T121708Z-0aec1204",
+      "score": 1550.0,
+      "scoreRate": 0.861111,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-11-09T15:44:34.911190+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/inkling-2-small-free",
+      "maxScore": 1800.0,
+      "passedTasks": 12,
+      "runId": "20261109T142434Z-dde2e52a",
+      "score": 1545.0,
+      "scoreRate": 0.858333,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-10-28T20:52:50.658812+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/beam-free",
+      "maxScore": 1800.0,
+      "passedTasks": 11,
+      "runId": "20261028T203004Z-33d87a28",
+      "score": 1500.0,
+      "scoreRate": 0.833333,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-11-22T14:23:13.819931+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/flint-40b-free",
+      "maxScore": 1800.0,
+      "passedTasks": 2,
+      "runId": "20261122T134222Z-e625edf8",
+      "score": 775.0,
+      "scoreRate": 0.430556,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-11-23T20:41:37.876354+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/tidepool-alpha-free",
+      "maxScore": 1800.0,
+      "passedTasks": 1,
+      "runId": "20261123T163207Z-71cd52bd",
+      "score": 740.0,
+      "scoreRate": 0.411111,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-11-25T18:05:57.262406+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode/nemotron-3.5-lightning-free",
+      "maxScore": 1800.0,
+      "passedTasks": 0,
+      "runId": "20261125T161048Z-a4781073",
+      "score": 695.0,
+      "scoreRate": 0.386111,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    }
+  ],
+  "nextCandidate": null,
+  "provider": "opencode",
+  "rankingNote": "Provisional one-run screens only. NixBench 3.2.0 is in calibration; this is not an official leaderboard or a statistically stable recommendation.",
+  "recommendationStatus": "provisional-screening",
+  "schemaVersion": 1
+}

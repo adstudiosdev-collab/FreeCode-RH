@@ -1,0 +1,374 @@
+{
+  "attempted": [
+    {
+      "at": "2026-10-25T09:28:28Z",
+      "id": "openrouter/recursive/flint-v1.0:free",
+      "status": "runner-failed"
+    },
+    {
+      "at": "2026-10-25T09:55:19Z",
+      "id": "openrouter/dots-studio/dots-3-note-preview:free",
+      "status": "runner-failed"
+    },
+    {
+      "at": "2026-10-26T11:10:08Z",
+      "id": "openrouter/poolside/laguna-s-2.1:free",
+      "status": "runner-failed"
+    },
+    {
+      "at": "2026-10-27T11:26:14Z",
+      "id": "openrouter/xingchen-agi/xing4.0-29b-a4b:free",
+      "status": "runner-failed"
+    }
+  ],
+  "availableModels": [
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-10-21",
+      "contextTokens": 262144,
+      "id": "openrouter/recursive/flint-v1.0:free",
+      "name": "Flint (free)",
+      "priority": {
+        "reason": "unscored",
+        "score": 0.3428,
+        "sources": {}
+      },
+      "releaseDate": "2026-10-21"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-10-16",
+      "contextTokens": 262144,
+      "id": "openrouter/xingchen-agi/xing4.0-29b-a4b:free",
+      "name": "Xing4.0 29B A4B (free)",
+      "priority": {
+        "reason": "unscored, small-model penalty",
+        "score": 0.1872,
+        "sources": {}
+      },
+      "releaseDate": "2026-10-16"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-08-11",
+      "contextTokens": 65536,
+      "id": "openrouter/liquid/lfm-2.5-2.6b:free",
+      "name": "LFM2.5-2.6B (free)",
+      "priority": {
+        "reason": "unscored, small-model penalty",
+        "score": 0.1139,
+        "sources": {}
+      },
+      "releaseDate": "2026-08-11"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-06-09",
+      "contextTokens": 256000,
+      "id": "openrouter/cohere/north-mini-code:free",
+      "name": "North Mini Code (free)",
+      "priority": {
+        "reason": "unscored, small-model penalty",
+        "score": 0.1,
+        "sources": {}
+      },
+      "releaseDate": "2026-06-09"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-04-28",
+      "contextTokens": 256000,
+      "id": "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+      "name": "Nemotron 3 Nano Omni (free)",
+      "priority": {
+        "reason": "unscored, small-model penalty",
+        "score": 0.1,
+        "sources": {}
+      },
+      "releaseDate": "2026-04-28"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-08-11",
+      "contextTokens": 1000000,
+      "id": "openrouter/nvidia/nemotron-3.5-lightning:free",
+      "name": "Nemotron 3.5 Lightning (free)",
+      "priority": {
+        "reason": "benchmarks (arena_text)",
+        "score": 0.4532,
+        "sources": {
+          "arena_text": {
+            "as": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B (NVFP4)",
+            "pct": 0.453,
+            "value": 1330.5343944897813
+          }
+        }
+      },
+      "releaseDate": "2026-08-11"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-04-02",
+      "contextTokens": 262144,
+      "id": "openrouter/google/gemma-4-31b-it:free",
+      "name": "Gemma 4 31B (free)",
+      "priority": {
+        "reason": "benchmarks (arena_webdev, arena_text)",
+        "score": 0.431,
+        "sources": {
+          "arena_text": {
+            "as": "Gemma 4 31B",
+            "pct": 0.842,
+            "value": 1442.9302800487967
+          },
+          "arena_webdev": {
+            "as": "Gemma 4 31B",
+            "pct": 0.255,
+            "value": 1368.4006194951648
+          }
+        }
+      },
+      "releaseDate": "2026-04-02"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-04-02",
+      "contextTokens": 262144,
+      "id": "openrouter/google/gemma-4-26b-a4b-it:free",
+      "name": "Gemma 4 26B A4B  (free)",
+      "priority": {
+        "reason": "benchmarks (arena_webdev, arena_text)",
+        "score": 0.4004,
+        "sources": {
+          "arena_text": {
+            "as": "Gemma 4 26B A4B",
+            "pct": 0.787,
+            "value": 1434.0561530421796
+          },
+          "arena_webdev": {
+            "as": "Gemma 4 26B A4B",
+            "pct": 0.235,
+            "value": 1359.7327863678452
+          }
+        }
+      },
+      "releaseDate": "2026-04-02"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-07-15",
+      "contextTokens": 1048576,
+      "id": "openrouter/thinkingmachines/inkling:free",
+      "name": "Inkling (free)",
+      "priority": {
+        "reason": "benchmarks (arena_agent, arena_webdev, arena_text)",
+        "score": 0.3235,
+        "sources": {
+          "arena_agent": {
+            "as": "Inkling",
+            "pct": 0.041,
+            "value": -0.1489927374913336
+          },
+          "arena_text": {
+            "as": "Inkling",
+            "pct": 0.83,
+            "value": 1442.0289629349381
+          },
+          "arena_webdev": {
+            "as": "Inkling",
+            "pct": 0.389,
+            "value": 1414.8956787019624
+          }
+        }
+      },
+      "releaseDate": "2026-07-15"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-06-04",
+      "contextTokens": 1000000,
+      "id": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+      "name": "Nemotron 3 Ultra (free)",
+      "priority": {
+        "reason": "benchmarks (arena_agent, arena_text)",
+        "score": 0.2983,
+        "sources": {
+          "arena_agent": {
+            "as": "Nemotron 3 Ultra",
+            "pct": 0.061,
+            "value": -0.14707661311997178
+          },
+          "arena_text": {
+            "as": "NVIDIA-Nemotron-3-Ultra-550B-A55B (NVFP4)",
+            "pct": 0.851,
+            "value": 1444.6569572968128
+          }
+        }
+      },
+      "releaseDate": "2026-06-04"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-10-15",
+      "contextTokens": 1000000,
+      "id": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "name": "Nemotron 3.5 Super VL (free)",
+      "priority": {
+        "reason": "benchmarks (arena_agent, arena_webdev, arena_text)",
+        "score": 0.2861,
+        "sources": {
+          "arena_agent": {
+            "as": "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B (NVFP4)",
+            "pct": 0.082,
+            "value": -0.1355922785166938
+          },
+          "arena_text": {
+            "as": "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B (NVFP4)",
+            "pct": 0.647,
+            "value": 1405.3652819070217
+          },
+          "arena_webdev": {
+            "as": "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B (NVFP4)",
+            "pct": 0.336,
+            "value": 1398.1242544997715
+          }
+        }
+      },
+      "releaseDate": "2026-10-15"
+    },
+    {
+      "availability": "models.dev-zero-price for openrouter; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-07-30",
+      "contextTokens": 1048576,
+      "id": "openrouter/thinkingmachines/inkling-small:free",
+      "name": "Inkling Small (free)",
+      "priority": {
+        "reason": "benchmarks (arena_agent, arena_webdev, arena_text)",
+        "score": 0.2857,
+        "sources": {
+          "arena_agent": {
+            "as": "Inkling-Small",
+            "pct": 0.02,
+            "value": -0.1613904153223582
+          },
+          "arena_text": {
+            "as": "Inkling-Small",
+            "pct": 0.679,
+            "value": 1413.382792181862
+          },
+          "arena_webdev": {
+            "as": "Inkling-Small",
+            "pct": 0.383,
+            "value": 1409.1533996439543
+          }
+        }
+      },
+      "releaseDate": "2026-07-30"
+    }
+  ],
+  "benchmark": {
+    "agent": "OpenCode v2 using the openrouter provider with read/edit/glob/grep and Bubblewrap shell; shell network disabled, environment cleared, external file access denied",
+    "candidateOrder": "Unmatched models first, then LMArena agent, webdev, and text indexes, plus Artificial Analysis coding, agentic, and intelligence indexes when a key is configured",
+    "corpusDigest": "e08d50418427c4e73ea8f45b0ae7fbbf6e4db7d81f48fb0581f1774adf083531",
+    "corpusId": "nixbench-public",
+    "corpusStatus": "calibrating",
+    "corpusVersion": "3.2.0",
+    "excludedTasks": [
+      "boot-hook-marker-survives-reboot",
+      "firewall-nftables-forwarding-silently-dropped",
+      "state-directory-ownership-after-hardening"
+    ],
+    "interpretation": "screening-only",
+    "name": "NixBench",
+    "repository": "https://github.com/maximilianpw/nixbench",
+    "revision": "290eb8c18d4a0833fcc3746662ff08766102232c",
+    "scope": "NixBench public corpus tasks supported by GitHub-hosted runners; KVM-dependent tasks omitted",
+    "taskCount": 18
+  },
+  "candidateOrdering": null,
+  "catalog": {
+    "retrievedAt": "Tue, 27 Oct 2026 11:24:22 GMT",
+    "url": "https://models.dev/api.json"
+  },
+  "currentModel": "openrouter/thinkingmachines/inkling:free",
+  "generatedAt": "2026-10-27T11:24:26Z",
+  "models": [
+    {
+      "completedAt": "2026-10-21T06:35:57.639882+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "openrouter/thinkingmachines/inkling:free",
+      "maxScore": 1800.0,
+      "passedTasks": 7,
+      "runId": "20261021T052414Z-5da758d0",
+      "score": 1180.0,
+      "scoreRate": 0.655556,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    }
+  ],
+  "nextCandidate": null,
+  "provider": "openrouter",
+  "rankingNote": "Provisional one-run screens only. NixBench 3.2.0 is in calibration; this is not an official leaderboard or a statistically stable recommendation.",
+  "recommendationStatus": "provisional-screening",
+  "schemaVersion": 1
+}

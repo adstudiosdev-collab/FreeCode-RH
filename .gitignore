@@ -1,0 +1,16 @@
+# Keys and anything generated at runtime; none of it belongs in the repo.
+*.env
+.env*
+!templates/*.env.example
+ranking.json
+state.json
+router.log*
+rank.lock
+cache/
+coverage/
+node_modules/
+__pycache__/
+.compare-runs/
+.DS_Store
+
+.claude/

@@ -1,0 +1,16 @@
+{
+  "source": "dweee/dave-fork-ci@84e6e965fb4ec7b343cba352999d6660161ddba0",
+  "files": {
+    "cache-config.py": "7fe4b74ce7997f050689f32627a250e2ca6ea8154ae2709a286c92e02f2626ab",
+    "caches.json": "5a4b74c7bf7d9815d9cde39492e570a29f4f27533b3a74a7490ac63de4b577d0",
+    "configure-niks3.py": "2820bbb9dd54f85040f1b79a6921f10632c397d154a26cedf5f5ab7ee4b1819b",
+    "install-niks3.sh": "51b65bd086f5bedab838f6d231783759b7a0daaf9671194a13502877de235e81",
+    "niks3-oidc-token.py": "58569dc6c6d05232300aae7d03848c66f8678f832d51a1a5326f034da41b2e5f",
+    "public-closure.py": "3420419639f0f66163efae3b98ff05f1760bd59e6aad5d2f8d654c05bcd02e14",
+    "push-niks3.py": "00b247f3b4829d5965ce57ac55698739816a337974913aa43aa4361ca7f42609",
+    "test-public-closure.py": "3bd9af13fd9d8378431f34d6716953c83e44e342dd52d4564afb9858efc933d2",
+    "test-push-niks3.py": "ca2239a09fb2fb9862eb36d5b83cb93781b707771fc28b566fba8f1e999e0c37",
+    "test-transfer-closures.py": "041b95a73ba7db58b4a32d3c5fd30f0010a147e1ab8e1dd08b84e6d9b75c0712",
+    "transfer-closures.py": "3c174d7dc785b5d43a93e220db74eb68f1e36da7cbe909d9aee61c708778f161"
+  }
+}

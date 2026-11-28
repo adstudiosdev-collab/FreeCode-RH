@@ -1,0 +1,189 @@
+{
+  "attempted": [],
+  "availableModels": [
+    {
+      "availability": "models.dev listing for opencode-go; covered by the OpenCode Go subscription",
+      "catalogCost": {
+        "cache_read": 0.003,
+        "input": 0.15,
+        "output": 0.6
+      },
+      "catalogUpdated": "2026-10-17",
+      "contextTokens": 1000000,
+      "id": "opencode-go/deepseek-v4.1-flash",
+      "name": "DeepSeek V4.1 Flash 1017",
+      "releaseDate": "2026-10-17"
+    },
+    {
+      "availability": "models.dev listing for opencode-go; covered by the OpenCode Go subscription",
+      "catalogCost": {
+        "cache_read": 0,
+        "input": 0,
+        "output": 0
+      },
+      "catalogUpdated": "2026-10-16",
+      "contextTokens": 1048576,
+      "id": "opencode-go/beam-free",
+      "name": "Beam Free",
+      "releaseDate": "2026-10-05"
+    },
+    {
+      "availability": "models.dev listing for opencode-go; covered by the OpenCode Go subscription",
+      "catalogCost": {
+        "cache_read": 0.0028,
+        "input": 0.14,
+        "output": 0.28
+      },
+      "catalogUpdated": "2026-09-22",
+      "contextTokens": 1048576,
+      "id": "opencode-go/mimo-v2.6-flash",
+      "name": "MiMo-V2.6-Flash",
+      "releaseDate": "2026-09-22"
+    },
+    {
+      "availability": "models.dev listing for opencode-go; covered by the OpenCode Go subscription",
+      "catalogCost": {
+        "cache_read": 0.03,
+        "input": 0.15,
+        "output": 0.5
+      },
+      "catalogUpdated": "2026-08-26",
+      "contextTokens": 1000000,
+      "id": "opencode-go/glm-5.3-flash",
+      "name": "GLM-5.3-Flash",
+      "releaseDate": "2026-08-26"
+    }
+  ],
+  "benchmark": {
+    "agent": "OpenCode v2 using the opencode-go provider with read/edit/glob/grep and Bubblewrap shell; shell network disabled, environment cleared, external file access denied",
+    "corpusDigest": "e08d50418427c4e73ea8f45b0ae7fbbf6e4db7d81f48fb0581f1774adf083531",
+    "corpusId": "nixbench-public",
+    "corpusStatus": "calibrating",
+    "corpusVersion": "3.2.0",
+    "excludedTasks": [
+      "boot-hook-marker-survives-reboot",
+      "firewall-nftables-forwarding-silently-dropped",
+      "state-directory-ownership-after-hardening"
+    ],
+    "interpretation": "screening-only",
+    "name": "NixBench",
+    "repository": "https://github.com/maximilianpw/nixbench",
+    "revision": "290eb8c18d4a0833fcc3746662ff08766102232c",
+    "scope": "NixBench public corpus tasks supported by GitHub-hosted runners; KVM-dependent tasks omitted",
+    "taskCount": 18
+  },
+  "candidateOrdering": null,
+  "catalog": {
+    "retrievedAt": "Fri, 27 Nov 2026 15:40:46 GMT",
+    "url": "https://models.dev/api.json"
+  },
+  "currentModel": "opencode-go/deepseek-v4.1-flash",
+  "generatedAt": "2026-11-27T15:40:46Z",
+  "models": [
+    {
+      "completedAt": "2026-10-28T08:05:13.654789+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode-go",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode-go/deepseek-v4.1-flash",
+      "maxScore": 1800.0,
+      "passedTasks": 13,
+      "runId": "20261028T065928Z-cfc3867b",
+      "score": 1695.0,
+      "scoreRate": 0.941667,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-10-28T06:58:30Z",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode-go",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode-go/beam-free",
+      "maxScore": 1800.0,
+      "passedTasks": 14,
+      "runId": null,
+      "score": 1650.0,
+      "scoreRate": 0.916667,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-10-28T20:29:13.732367+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode-go",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode-go/glm-5.3-flash",
+      "maxScore": 1800.0,
+      "passedTasks": 10,
+      "runId": "20261028T191854Z-ec13faca",
+      "score": 1520.0,
+      "scoreRate": 0.844444,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    },
+    {
+      "completedAt": "2026-10-28T15:10:48.729125+00:00",
+      "configuration": {
+        "agent": "opencode",
+        "provider": "opencode-go",
+        "shell": "Bubblewrap network-disabled; environment cleared; task worktree writable; system/Nix files read-only",
+        "tools": [
+          "read",
+          "edit",
+          "glob",
+          "grep",
+          "shell"
+        ],
+        "version": "opencode v2.0.18"
+      },
+      "id": "opencode-go/mimo-v2.6-flash",
+      "maxScore": 1800.0,
+      "passedTasks": 7,
+      "runId": "20261028T114055Z-5c4b1f84",
+      "score": 1195.0,
+      "scoreRate": 0.663889,
+      "status": "screening-only",
+      "taskCount": 18,
+      "trials": 1
+    }
+  ],
+  "nextCandidate": null,
+  "provider": "opencode-go",
+  "rankingNote": "Provisional one-run screens only. NixBench 3.2.0 is in calibration; this is not an official leaderboard or a statistically stable recommendation.",
+  "recommendationStatus": "provisional-screening",
+  "schemaVersion": 1
+}

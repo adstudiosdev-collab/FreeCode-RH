@@ -1,0 +1,73 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test · node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      # Type definitions and the compiler only; nothing here runs install scripts.
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+
+  # Separate from the matrix: --test-coverage-include-all is Node 26+, and without
+  # it files no test imports are left out of the report instead of counting as 0%.
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm run test:coverage
+      # Upload only; a Coveralls outage never gates a run. GITHUB_TOKEN identifies
+      # the repo to Coveralls — no repo token secret. CI runs on every push to the
+      # default branch as well, so master gets one report per commit from here.
+      - name: Upload coverage to Coveralls
+        uses: coverallsapp/github-action@v2
+        # Its checksum setup can fail before fail-on-error takes effect (#255).
+        continue-on-error: true
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          file: coverage/lcov.info
+          format: lcov
+          fail-on-error: false
+
+  scripts:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # install.sh is the first thing a new user runs; a quoting bug there fails on
+      # their machine, never in the unit tests.
+      - run: shellcheck scripts/*.sh bin/opencode-free
+      - run: python3 test/nixbench-quota.test.py
+      - name: Cache retention and isolation regressions
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cache-tests"
+          "$RUNNER_TEMP/cache-tests/bin/python" -m pip install --disable-pip-version-check PyYAML==6.0.3
+          "$RUNNER_TEMP/cache-tests/bin/python" test/nixbench-cache.test.py
+          for test in ci/test-*.py; do "$RUNNER_TEMP/cache-tests/bin/python" "$test"; done
