@@ -36,12 +36,12 @@ test("install refuses opencode 1.x and a version it cannot read", (t) => {
   }
 })
 
-test("a fresh install copies the plugin as a directory and writes the v2 config", (t) => {
+test("a fresh install copies the plugin as a directory and every module it loads", (t) => {
   const { root, dir } = setup(t)
   const r = install(root, dir)
   assert.equal(r.status, 0, r.stderr)
   assert.equal(read(dir, "plugin/index.ts"), fs.readFileSync(new URL("../src/plugin/index.ts", import.meta.url), "utf8"))
-  for (const f of ["lib.mts", "rank.mts", "opencode-free", "free.jsonc", "config.json", "pins.json"]) assert.ok(fs.existsSync(path.join(dir, f)), f)
+  for (const f of ["lib.mts", "rank.mts", "tokens.mts", "adaptive.mts", "scoring.mts", "performance.mts", "opencode-free", "free.jsonc", "config.json", "pins.json"]) assert.ok(fs.existsSync(path.join(dir, f)), f)
   assert.equal(read(dir, "free.jsonc"), TEMPLATE)
   assert.match(read(dir, "free.jsonc"), /^ {2}"plugins": \["\.\/plugin"\],$/m)
   assert.match(read(dir, "opencode-free"), /dir="\$\{FREE_ROUTER_DIR:-[^@]*\}"/, "install directory filled in")
@@ -104,7 +104,7 @@ test("uninstall removes the plugin file and only an empty plugin directory", (t)
   const r = script("uninstall.sh", root, ["--dir", dir])
   assert.equal(r.status, 0, r.stderr)
   assert.equal(fs.existsSync(path.join(dir, "plugin")), false)
-  for (const f of ["lib.mts", "rank.mts", "opencode-free"]) assert.equal(fs.existsSync(path.join(dir, f)), false, f)
+  for (const f of ["lib.mts", "rank.mts", "tokens.mts", "adaptive.mts", "scoring.mts", "performance.mts", "opencode-free"]) assert.equal(fs.existsSync(path.join(dir, f)), false, f)
   for (const f of ["free.jsonc", "config.json", "pins.json"]) assert.ok(fs.existsSync(path.join(dir, f)), `${f} is kept`)
 
   // A plugin directory the user put files in stays, and so do the files.

@@ -60,9 +60,12 @@ dir=$(cd "$dir" && pwd)
 
 # Code: always replaced. opencode 2 loads the plugin from a directory. Older installs have the plugin
 # as plugin.ts (or plain JavaScript under other names) next to the other files.
+# Every module the plugin imports is copied: the router, its token accounting, its task
+# classification and its metrics live beside it, since opencode loads them by relative path.
 mkdir -p "$dir/plugin"
 cp "$repo/src/plugin/index.ts" "$dir/plugin/index.ts"
-cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$dir/"
+cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$repo/src/tokens.mts" \
+   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$dir/"
 rm -f "$dir/plugin.ts" "$dir/plugin.js" "$dir/lib.mjs" "$dir/rank.mjs"
 sed "s|@FREE_ROUTER_DIR@|$dir|" "$repo/bin/opencode-free" >"$dir/opencode-free"
 chmod 755 "$dir/opencode-free"

@@ -13,7 +13,7 @@ const DIR = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "free-router-p
 process.env.FREE_ROUTER_DIR = DIR
 for (const k of ["FREE_ROUTER_RANKING", "BB_THREAD_ID", "BB_CLI"]) delete process.env[k]
 // lib.mts reads FREE_ROUTER_DIR when it loads, so import it and the plugin only after setting it.
-const { decodeState, readJSON } = await import("../src/lib.mts")
+const { decodeState, readJSON, asObject } = await import("../src/lib.mts")
 const { default: plugin } = await import("../src/plugin/index.ts")
 
 type Ref = { providerID: string; id: string }
@@ -96,12 +96,15 @@ interface FakeOptions {
   // Sessions opencode no longer has: asking for one fails.
   deleted?: string[]
   subscribe?: RouterContext["event"]["subscribe"]
+  // The messages of a session: what opencode would send for it.
+  context?: (sessionID: string) => unknown[]
+  compact?: (sessionID: string) => Promise<void>
 }
 
-function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe }: FakeOptions = {}) {
+function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact }: FakeOptions = {}) {
   const state = new Map(Object.entries(sessions).map(([sid, s]) => [sid, structuredClone(s)]))
-  const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>() }
-  const hooks: { prompt?: (e: SessionPrompt) => Promise<void> | void; retry?: (e: SessionRetry) => Promise<void> | void } = {}
+  const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>(), compactions: new Array<string>() }
+  const hooks: { prompt?: (e: SessionPrompt) => Promise<void> | void; retry?: (e: SessionRetry) => Promise<void> | void; context?: (e: unknown) => Promise<void> | void } = {}
   const disposed = new Array<string>()
   const feed = createFeed()
   const ctx: RouterContext = {
@@ -129,7 +132,15 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
         calls.updates.push({ sessionID, metadata })
         state.set(sessionID, { ...state.get(sessionID), metadata })
       },
-      hook: ((name: "prompt" | "retry", callback: never) => {
+      context: async ({ sessionID }) => {
+        if (deleted.includes(sessionID)) throw new Error(`no session ${sessionID}`)
+        return context?.(sessionID) ?? []
+      },
+      compact: async ({ sessionID }) => {
+        await compact?.(sessionID)
+        calls.compactions.push(sessionID)
+      },
+      hook: ((name: "prompt" | "retry" | "context", callback: never) => {
         hooks[name] = callback
         return Promise.resolve({ dispose: async () => void disposed.push(name) })
       }) as RouterContext["session"]["hook"],
@@ -713,10 +724,10 @@ test("a failing event stream is logged and leaves every session not busy", async
   assert.equal(p.calls.switches.length, 1, "routed although the stream said the turn was running")
 })
 
-test("cleanup stops the event stream and disposes both hooks", async () => {
+test("cleanup stops the event stream and disposes every hook", async () => {
   const p = await start()
   await p.cleanup?.()
-  assert.deepEqual(p.disposed.sort(), ["prompt", "retry"])
+  assert.deepEqual(p.disposed.sort(), ["context", "prompt", "retry"])
   assert.equal(p.feed.aborted, true)
 })
 
@@ -805,4 +816,164 @@ test("the log rotates past 1 MiB and a broken log never breaks the plugin", asyn
   fs.rmSync(file("router.log"))
   fs.mkdirSync(file("router.log"))
   await p.prompt("s1")
+})
+
+// ---------- token limits and compaction ----------
+
+// A session that carries this many tokens: the assistant message reports what its last request
+// cost, which is what the next one starts from. The marker text must never reach a file.
+const SECRET = "SESSION-SECRET-TEXT"
+const carrying = (tokens: number) => [
+  { role: "user", content: [{ type: "text", text: SECRET }] },
+  { role: "assistant", tokens: { input: tokens - 200, output: 200, cache: { read: 0, write: 0 } } },
+]
+
+test("a session too big for a model goes to one with room for it", async () => {
+  writeJSON("config.json", { minContext: 8000 })
+  writeJSON("ranking.json", { models: [{ id: "opencode/a-free" }, { id: "opencode/b-free" }, { id: "opencode/c-free" }] })
+  // A and C only hold 8k; B holds 128k.
+  const models = [listed("opencode/a-free", { limit: { context: 8000 } }), listed("opencode/b-free"), listed("opencode/c-free", { limit: { context: 8000 } })]
+  const p = await start({ models, sessions: { s1: {} }, context: () => carrying(46886) })
+  await p.prompt("s1")
+  assert.equal(pickOf(p, "s1")?.id, "b-free", "the session does not fit the first-ranked ones")
+  assert.equal(p.calls.compactions.length, 0, "nothing to compact: a model has room")
+
+  // A session that fits everywhere is not treated as too big at all.
+  const q = await start({ models, sessions: { s2: {} }, context: () => carrying(5000) })
+  await q.prompt("s2")
+  assert.equal(pickOf(q, "s2")?.id, "a-free")
+})
+
+test("a session no free model can hold is compacted before it is sent", async () => {
+  writeJSON("config.json", { minContext: 8000 })
+  writeJSON("ranking.json", { models: [{ id: "opencode/a-free" }, { id: "opencode/b-free" }] })
+  const small = [listed("opencode/a-free", { limit: { context: 8000 } }), listed("opencode/b-free", { limit: { context: 32000 } })]
+  const p = await start({ models: small, sessions: { s1: {} }, context: () => carrying(46886) })
+  await p.prompt("s1")
+  assert.deepEqual(p.calls.compactions, ["s1"], "opencode's own compaction is asked for")
+  assert.equal(p.calls.switches.length, 0, "no model is chosen: none of them can hold it")
+  assert.match(logText(), /compact s1: session weighs 46886 tokens, the largest free window is 32000\n/)
+  assert.match(logText(), /ERROR no free model can hold 46886 tokens for s1; the request will fail/)
+  // Nothing the session said is kept anywhere: the router only ever holds its size.
+  for (const f of fs.readdirSync(DIR)) {
+    assert.ok(!fs.existsSync(file(f)) || !fs.readFileSync(file(f), "utf8").includes(SECRET), `${f} holds the session's text`)
+  }
+})
+
+test("compaction is asked for once, and never when nothing fits after it", async () => {
+  writeJSON("config.json", { minContext: 8000 })
+  writeJSON("ranking.json", { models: [{ id: "opencode/a-free" }] })
+  const p = await start({ models: [listed("opencode/a-free", { limit: { context: 8000 } })], sessions: { s1: {} }, context: () => carrying(46886) })
+  await p.prompt("s1")
+  await p.prompt("s1")
+  assert.deepEqual(p.calls.compactions, ["s1"], "a compacted session is not compacted again")
+
+  // With compaction off, the request fails fast instead of being repeated.
+  writeJSON("config.json", { minContext: 8000, compact: { enabled: false } })
+  const q = await start({ models: [listed("opencode/a-free", { limit: { context: 8000 } })], sessions: { s1: {} }, context: () => carrying(46886) })
+  await q.prompt("s1")
+  assert.deepEqual(q.calls.compactions, [])
+  assert.match(logText(), /ERROR no free model can hold 46886 tokens for s1/)
+})
+
+test("what a provider says it cannot take is remembered", async () => {
+  writeJSON("config.json", { maxSwitchesPerTurn: 6, minContext: 131072 })
+  // groq-like: a 131k window, and a 7000 tokens-per-minute allowance the provider reports in
+  // its own error message.
+  const models = [listed("groq/gpt-oss", { limit: { context: 131072 } }), listed("opencode/a-free")]
+  writeJSON("ranking.json", { models: [{ id: "groq/gpt-oss" }, { id: "opencode/a-free" }] })
+  const p = await start({ models, sessions: { s1: {} }, context: () => carrying(2000) })
+  await p.prompt("s1")
+  assert.equal(pickOf(p, "s1")?.id, "gpt-oss", "a small session goes to the best model")
+  await p.emit("session.execution.started", "s1")
+
+  const tooLarge = {
+    type: "provider.rate-limit",
+    message: "Request too large for model `gpt-oss` in organization `org` on tokens per minute (TPM): Limit 7000, Requested 46886. Visit https://console.groq.com/settings/billing to learn more.",
+    status: 429,
+  }
+  assert.deepEqual(await p.retry("s1", { ...tooLarge, model: "groq/gpt-oss" }), IMMEDIATELY)
+  assert.equal(pickOf(p, "s1")?.id, "a-free", "the request moves to a model with room")
+  assert.match(logText(), /too large s1: groq\/gpt-oss -> opencode\/a-free \(46886 tokens, rate-window\)/)
+
+  const learned = readJSON(file("cache/token-limits.json"))
+  const limits = asObject(asObject(learned).models)["groq/gpt-oss"]
+  assert.deepEqual(limits, { accepted: 7000, rejected: 46886, at: asObject(limits).at })
+
+  // The learned limit outlives the turn: a big session is not sent back to the same model.
+  const q = await start({ models, sessions: { s2: {} }, context: () => carrying(46886) })
+  await q.prompt("s2")
+  assert.equal(pickOf(q, "s2")?.id, "a-free", "46886 tokens are not offered again")
+  assert.equal(q.calls.compactions.length, 0, "the other model has room, so no compaction")
+})
+
+test("a limit the model itself has is learned from the provider's own wording", async () => {
+  // The catalog says a million tokens; the provider says what it really takes.
+  const models = [listed("opencode/a-free", { limit: { context: 1048576 } }), listed("opencode/b-free", { limit: { context: 200000 } })]
+  writeJSON("ranking.json", { models: [{ id: "opencode/a-free" }, { id: "opencode/b-free" }] })
+  const p = await start({ models, sessions: { s1: {} }, context: () => carrying(150000) })
+  await p.prompt("s1")
+  assert.equal(pickOf(p, "s1")?.id, "a-free", "the best-ranked model that has room")
+  await p.emit("session.execution.started", "s1")
+  const overflow = {
+    type: "provider.invalid-request",
+    message: "This model's maximum context length is 131072 tokens. However, you requested about 150000 tokens.",
+    status: 400,
+  }
+  assert.deepEqual(await p.retry("s1", overflow), IMMEDIATELY)
+  assert.equal(pickOf(p, "s1")?.id, "b-free", "the model with room takes the request")
+  assert.equal(asObject(asObject(asObject(readJSON(file("cache/token-limits.json"))).models)["opencode/a-free"]).accepted, 131072, "the provider's own number is remembered")
+
+  // And the session is not offered that model again while it is this size.
+  const q = await start({ models, sessions: { s2: {} }, context: () => carrying(150000) })
+  await q.prompt("s2")
+  assert.equal(pickOf(q, "s2")?.id, "b-free")
+})
+
+test("a session whose size cannot be read is routed as before", async () => {
+  const p = await start({ sessions: { s1: {} }, context: () => { throw new Error("context down") } })
+  await p.prompt("s1")
+  assert.equal(pickOf(p, "s1")?.id, "a-free")
+  assert.match(logText(), /WARN size of session s1 unknown: context down/)
+  await p.emit("session.execution.started", "s1")
+  // A window that is too small is opencode's own recovery: it compacts and retries once, so the
+  // router leaves the decision alone and asks for no compaction of its own.
+  const overflow = { type: "provider.invalid-request", message: "prompt is too long: 200000 tokens > 131072 maximum", status: 400 }
+  assert.deepEqual(await p.retry("s1", overflow), { retry: true, delay: 900_000 }, "opencode's own decision stands")
+  assert.equal(p.calls.compactions.length, 0, "and no second compaction of the router's own")
+  assert.match(logText(), /too large s1: no free model takes 200000 tokens; opencode compacts and retries/)
+})
+
+test("a token allowance no free model can take is compacted for the next turn", async () => {
+  writeJSON("config.json", { minContext: 8000, maxSwitchesPerTurn: 6 })
+  writeJSON("ranking.json", { models: [{ id: "opencode/a-free" }, { id: "opencode/b-free" }] })
+  const small = [listed("opencode/a-free", { limit: { context: 16000 } }), listed("opencode/b-free", { limit: { context: 8000 } })]
+  const p = await start({ models: small, sessions: { s1: {} }, context: () => { throw new Error("context down") } })
+  await p.prompt("s1")
+  assert.equal(pickOf(p, "s1")?.id, "a-free")
+  await p.emit("session.execution.started", "s1")
+  const allowance = {
+    type: "provider.rate-limit",
+    message: "Request too large for model `a-free` in organization `org` on tokens per minute (TPM): Limit 7000, Requested 46886.",
+    status: 429,
+  }
+  assert.deepEqual(await p.retry("s1", allowance), { retry: false }, "no model can take it, and a retry would only repeat it")
+  assert.deepEqual(p.calls.compactions, ["s1"], "the conversation is compacted for the next turn")
+  assert.equal(p.calls.switches.length, 1, "nothing is switched to: no model has room")
+  assert.match(logText(), /too large s1: no free model takes 46886 tokens; compaction requested, the next turn will be smaller/)
+})
+
+test("the request a session is about to make is measured, even when its history cannot be read", async () => {
+  const models = [listed("opencode/a-free", { limit: { context: 131072 } }), listed("opencode/b-free", { limit: { context: 1048576 } })]
+  writeJSON("ranking.json", { models: [{ id: "opencode/a-free" }, { id: "opencode/b-free" }] })
+  const p = await start({
+    models,
+    sessions: { s1: { model: ref("opencode/a-free"), metadata: { freeRouter: { pick: "opencode/a-free" } } } },
+    context: () => { throw new Error("context down") },
+  })
+  // The agent loop reports the request it is about to send: about 200k tokens on a 131k window.
+  await p.hooks.context?.({ sessionID: "s1", agent: "build", model: ref("opencode/a-free"), messages: [{ role: "user", content: [{ type: "text", text: "x".repeat(700000) }] }] })
+  assert.deepEqual(await p.retry("s1", { type: "provider.invalid-request", message: "maximum context length is 131072 tokens", status: 400 }), IMMEDIATELY)
+  assert.equal(pickOf(p, "s1")?.id, "b-free", "the measured request moves to the model with room")
+  assert.doesNotMatch(logText(), /WARN size of session s1 unknown/, "the measured request is trusted, so the history is not read again")
 })

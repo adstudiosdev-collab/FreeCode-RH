@@ -4,6 +4,14 @@ import { classifyTask } from "../adaptive.mts"
 import type { Difficulty } from "../adaptive.mts"
 import { dynamicScore } from "../scoring.mts"
 import { recordPerformance, loadPerformance } from "../performance.mts"
+import {
+  contextSize,
+  canTake,
+  loadLearned,
+  saveLearned,
+  largestWindow,
+} from "../tokens.mts"
+import type { Learned } from "../tokens.mts"
 
 type RouteMode = "general" | "nixbench" | "quality" | "efficient" | "adaptive"
 
@@ -23,7 +31,6 @@ import type { SessionPrompt, SessionRetry } from "@opencode/plugin/promise/sessi
 import {
   DIR,
   isVirtual,
-  isNixVirtual,
   readJSON,
   writeJSONAtomic,
   loadConfig,
@@ -31,6 +38,7 @@ import {
   decodeModel,
   decodeState,
   mergeState,
+  projectConfig,
   rankedIds,
   orderCandidates,
   pick,
@@ -42,7 +50,7 @@ import {
   optString,
   errorText,
 } from "../lib.mts"
-import type { Config, Failover, ModelInfo, State } from "../lib.mts"
+import type { Config, Failover, ModelInfo, State, TooLarge } from "../lib.mts"
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json }
 
@@ -69,14 +77,35 @@ export interface RouterContext {
     get(input: { sessionID: string }): Promise<SessionLike>
     switchModel(input: { sessionID: string; model: { providerID: string; id: string } }): Promise<void>
     update(input: { sessionID: string; metadata: { [key: string]: Json } }): Promise<void>
+    // The messages of a session, with the token counts opencode recorded for them.
+    context(input: { sessionID: string }): Promise<readonly unknown[]>
+    // OpenCode's own compaction: the session is summarized at the next step boundary.
+    compact(input: { sessionID: string }): Promise<unknown>
+    // Real usage per model over a time range, when opencode keeps it.
+    stats?(input: { from?: { from?: number; to?: number } | undefined }): Promise<{ models?: readonly unknown[] }>
     hook: {
       (name: "prompt", callback: (e: SessionPrompt) => Promise<void> | void): Promise<Registration>
       (name: "retry", callback: (e: SessionRetry) => Promise<void> | void): Promise<Registration>
+      (name: "context", callback: (e: SessionContextHook) => Promise<void> | void): Promise<Registration>
     }
   }
+  // Where the router runs, and which project that is.
+  location?: {
+    directory?: string | undefined
+    project?: { id?: string | undefined; directory?: string | undefined } | undefined
+  } | undefined
   event: {
     subscribe(options: { signal: AbortSignal }): AsyncIterable<{ type: string; data?: unknown }>
   }
+}
+
+// The assembled request opencode is about to send: what the session carries right now.
+export interface SessionContextHook {
+  sessionID?: string
+  agent?: string
+  model?: { providerID: string; id: string }
+  system?: readonly unknown[]
+  messages?: readonly unknown[]
 }
 
 // Per-session bookkeeping for the execution that is running. `attemptAtSwitch`: opencode's attempt
@@ -85,9 +114,9 @@ export interface RouterContext {
 // from (or free/auto, once picked for), with how many retries a request still on one has been given.
 // `chain`: retry handling runs one at a time per session.
 interface Turn {
-  difficulty?: Difficulty
-  activeModel?: string
-  modelStartedAt?: number
+  difficulty?: Difficulty | undefined
+  activeModel?: string | undefined
+  modelStartedAt?: number | undefined
   busy: boolean
   switches: number
   attemptAtSwitch: number
@@ -103,7 +132,7 @@ interface TurnBook {
 }
 
 interface Chooser {
-  choose(sid: string, exclude?: string[], mode?: RouteMode, difficulty?: Difficulty): Promise<string | undefined>
+  choose(sid: string, exclude?: string[], mode?: RouteMode, difficulty?: Difficulty, need?: number): Promise<Choice>
   setSticky(sid: string, id: string): void
 }
 
@@ -197,9 +226,14 @@ async function maybeRefresh(cfg: Config, ctx: RouterContext) {
   log(`refreshing ranking in the background (pid ${child.pid})`)
 }
 
-// The ids that are live, free right now and eligible, best first. Both inputs are cached: the
-// ranking file until its mtime moves, opencode's model list for LIVE_TTL. The runtime free
-// check guards a ranking that has gone stale.
+// The ids that are live, free right now and eligible, best first, with the models behind them.
+// Both inputs are cached: the ranking file until its mtime moves, opencode's model list for
+// LIVE_TTL. The runtime free check guards a ranking that has gone stale.
+interface Candidates {
+  ids: string[]
+  models: Map<string, ModelInfo>
+}
+
 function createCandidates(ctx: RouterContext, cfg: Config) {
   let ranking = { mtime: 0, ids: new Array<string>() }
   let live = { at: 0, models: new Array<ModelInfo>() }
@@ -237,19 +271,43 @@ function createCandidates(ctx: RouterContext, cfg: Config) {
     return rankedIds(readJSON(NIXBENCH_RANKING))
   }
 
-  return async (mode: RouteMode = "general") => {
+  return async (mode: RouteMode = "general"): Promise<Candidates> => {
     const ranked = mode === "nixbench" ? await getNixbenchRanking() : getRanking()
-    const ordered = orderCandidates(ranked, await getLive(), cfg, loadPins())
-    return mode === "nixbench" ? ordered.filter((id) => ranked.includes(id)) : ordered
+    const models = await getLive()
+    const ordered = orderCandidates(ranked, models, cfg, loadPins())
+    const ids = mode === "nixbench" ? ordered.filter((id) => ranked.includes(id)) : ordered
+    const byId = new Map<string, ModelInfo>()
+    for (const m of models) byId.set(`${m.providerID}/${m.id}`, m)
+    return { ids, models: byId }
   }
 }
 
+// The answer of a choice: the model, or why there is none.
+interface Choice {
+  id?: string | undefined
+  reason?: "none" | "cooling" | "tooLarge" | undefined
+  // The largest window among the candidates, when none of them fits the session.
+  window?: number | undefined
+}
+
+// A model that is only a little better does not replace the one a session already runs on.
+const HYSTERESIS = 0.04
+
 // The model a session sticks to, and the one to move it to.
-function createChooser(candidates: (mode?: RouteMode) => Promise<string[]>): Chooser {
-  async function choose(sid: string, exclude: string[] = [], mode: RouteMode = "general", difficulty: Difficulty = "medium") {
+function createChooser(candidates: (mode?: RouteMode) => Promise<Candidates>, cfg: Config, learned: () => Learned) {
+  async function choose(sid: string, exclude: string[] = [], mode: RouteMode = "general", difficulty: Difficulty = "medium", need = 0): Promise<Choice> {
     const state = readState()
-    let ordered = await candidates(mode)
+    const { ids: ordered, models } = await candidates(mode)
     const sticky = state.sessions[sid]?.model
+    const limits = learned()
+
+    // A session that no model can hold is not sent to any of them.
+    const fitting = need > 0
+      ? ordered.filter((id) => canTake(models.get(id), limits, id, need, cfg.contextHeadroom).ok)
+      : ordered
+    if (!fitting.length && ordered.length) {
+      return { reason: "tooLarge", window: largestWindow(ordered, models, limits) }
+    }
 
     if (mode === "adaptive" || mode === "quality" || mode === "efficient") {
       const metrics = loadPerformance()
@@ -262,18 +320,27 @@ function createChooser(candidates: (mode?: RouteMode) => Promise<string[]>): Cho
         }
       }
 
-      ordered = [...ordered].sort((a, b) =>
-        dynamicScore(scores.get(b) ?? 0.25, metrics.get(b), mode, difficulty, b === sticky) -
-        dynamicScore(scores.get(a) ?? 0.25, metrics.get(a), mode, difficulty, a === sticky)
-      )
+      const value = (id: string) =>
+        dynamicScore(scores.get(id) ?? 0.25, metrics.get(id), mode, difficulty, id === sticky)
+      fitting.sort((a, b) => value(b) - value(a))
+      // A session keeps its model unless another one is clearly better.
+      const best = fitting[0]
+      if (sticky && best && best !== sticky && fitting.includes(sticky) && value(best) - value(sticky) < HYSTERESIS) {
+        fitting.splice(fitting.indexOf(best), 1)
+        fitting.unshift(sticky)
+      }
     }
-    if ((mode === "general" || mode === "nixbench") && !exclude.length && sticky && ordered.includes(sticky) && !coolingUntil(state, sticky)) return sticky
-    const p = pick(ordered, state, exclude)
+
+    if ((mode === "general" || mode === "nixbench") && !exclude.length && sticky && fitting.includes(sticky) && !coolingUntil(state, sticky)) {
+      return { id: sticky }
+    }
+    const p = pick(fitting, state, exclude)
     if (p?.allCooling) {
       log("WARN all eligible free models are cooling down; stopping selection")
-      return undefined
+      if (cfg.allCooling === "wait") return { id: p.id, reason: "cooling" }
+      return { reason: "cooling" }
     }
-    return p?.id
+    return { id: p?.id }
   }
 
   const setSticky = (sid: string, id: string) =>
@@ -374,6 +441,55 @@ function createSessions(ctx: RouterContext, chooser: Chooser) {
 
 type Sessions = ReturnType<typeof createSessions>
 
+// How big each session is, and when it was last compacted.
+function createSizes(ctx: RouterContext, cfg: Config) {
+  const sizes = new Map<string, { tokens: number; at: number }>()
+  const compactedAt = new Map<string, number>()
+
+  // The size of a session: what opencode recorded for its last request, or an estimate of
+  // the messages it would send.
+  async function of(sid: string, force = false) {
+    const cached = sizes.get(sid)
+    if (!force && cached && Date.now() - cached.at < SIZE_TTL) return cached.tokens
+    try {
+      const size = contextSize((await ctx.session.context({ sessionID: sid })) ?? [])
+      sizes.set(sid, { tokens: size.tokens, at: Date.now() })
+      return size.tokens
+    } catch (e) {
+      log(`WARN size of session ${sid} unknown: ${errorText(e).slice(0, 120)}`)
+      return cached?.tokens ?? 0
+    }
+  }
+
+  const remember = (sid: string, tokens: number) => sizes.set(sid, { tokens, at: Date.now() })
+  const forget = (sid: string) => sizes.delete(sid)
+
+  // Ask opencode for its own compaction of the session. It summarizes at the next step
+  // boundary, so it costs one request and frees the room the next turn needs.
+  async function compact(sid: string, why: string) {
+    if (!cfg.compact.enabled) return false
+    const last = compactedAt.get(sid) ?? 0
+    if (Date.now() - last < cfg.compact.cooldownMinutes * 60e3) return false
+    compactedAt.set(sid, Date.now())
+    try {
+      await ctx.session.compact({ sessionID: sid })
+      log(`compact ${sid}: ${why}`)
+      return true
+    } catch (e) {
+      compactedAt.delete(sid)
+      log(`WARN compaction of ${sid} failed: ${errorText(e).slice(0, 160)}`)
+      return false
+    }
+  }
+
+  return { of, remember, forget, compact }
+}
+
+type Sizes = ReturnType<typeof createSizes>
+
+// How long a session's size is trusted before it is read again.
+const SIZE_TTL = 5000
+
 // opencode's own retry keeps the model for the whole execution, so a failover switches the session's
 // model and tells opencode to retry right away on the new one.
 function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
@@ -397,7 +513,7 @@ function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
     const info = await sessions.info(sid)
     const mode = sessions.routeMode(info)
     const to = await chooser.choose(sid, [from], mode, t.difficulty)
-    if (!to) {
+    if (!to.id) {
       log(`no alternative for ${sid}; staying on ${from} (${c.klass})`)
       return
     }
@@ -407,18 +523,18 @@ function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
     t.attemptAtSwitch = e.attempt
     t.left.set(from, cfg.autoContinue ? 0 : 1)
     // A model the session comes back to is a pick again, not one it has left.
-    t.left.delete(to)
-    await sessions.switchTo(sid, to, info, mode)
+    t.left.delete(to.id)
+    await sessions.switchTo(sid, to.id, info, mode)
 
-    t.activeModel = to
+    t.activeModel = to.id
     t.modelStartedAt = Date.now()
-    log(`failover ${sid}: ${from} -> ${to} (${c.klass}: ${message.slice(0, 160)})`)
+    log(`failover ${sid}: ${from} -> ${to.id} (${c.klass}: ${message.slice(0, 160)})`)
     if (cfg.autoContinue) e.decision = { retry: true, delay: 0 }
-    else log(`switched ${sid} to ${to}; autoContinue off, next message will use it`)
+    else log(`switched ${sid} to ${to.id}; autoContinue off, next message will use it`)
   }
 }
 
-function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: Sessions) {
+function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: Sessions, sizes: Sizes, record: (id: string, accepted?: number, rejected?: number) => void) {
   const failover = createFailover(cfg, chooser, sessions)
 
   async function onPrompt(e: SessionPrompt) {
@@ -447,7 +563,15 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     t.attemptAtSwitch = 1
     t.left.clear()
     const sticky = sessions.stickyOf(sid)
-    const id = await chooser.choose(sid, [], mode, t.difficulty)
+    // How big the session is: a model that cannot hold it is not a candidate.
+    const need = await sizes.of(sid, true)
+    let choice = await chooser.choose(sid, [], mode, t.difficulty, need)
+    if (choice.reason === "tooLarge") {
+      // Nothing fits. OpenCode's own compaction makes room; then the session is weighed again.
+      const compacted = await sizes.compact(sid, `session weighs ${need} tokens, the largest free window is ${choice.window ?? "unknown"}`)
+      if (compacted) choice = await chooser.choose(sid, [], mode, t.difficulty, cfg.compact.assumeTokens)
+    }
+    const id = choice.id
     if (!id) {
       t.activeModel = undefined
       t.modelStartedAt = undefined
@@ -461,6 +585,8 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
 
         await sessions.switchTo(sid, fallback, info, mode)
         log(`ERROR no eligible model for ${sid}; returned to ${fallback}`)
+      } else if (choice.reason === "tooLarge") {
+        log(`ERROR no free model can hold ${need} tokens for ${sid}; the request will fail`)
       } else {
         log(`ERROR no free model available for ${sid}; free/auto left in place, the request will fail`)
       }
@@ -473,6 +599,44 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     t.activeModel = id
     t.modelStartedAt = Date.now()
     if (sticky !== id) log(`pick ${sid} -> ${id}${sticky ? ` (was ${sticky})` : ""}`)
+  }
+
+  // A request that was too big for the model (or for the provider's token allowance). The model
+  // is not broken: what is needed is a model with room, or a smaller conversation.
+  async function onTooLarge(e: SessionRetry, t: Turn, from: string, c: TooLarge) {
+    const sid = e.sessionID
+    const need = c.requested ?? (await sizes.of(sid))
+    // What the provider said it takes is remembered, so it is not asked for this again.
+    record(from, c.accepted, c.requested)
+    recordPerformance({ model: from, outcome: "toobig" })
+
+    const info = await sessions.info(sid)
+    const mode = sessions.routeMode(info)
+    const choice = await chooser.choose(sid, [from], mode, t.difficulty, need)
+    if (choice.id && t.switches < cfg.maxSwitchesPerTurn) {
+      t.switches++
+      t.attemptAtSwitch = e.attempt
+      t.left.set(from, cfg.autoContinue ? 0 : 1)
+      t.left.delete(choice.id)
+      await sessions.switchTo(sid, choice.id, info, mode)
+      t.activeModel = choice.id
+      t.modelStartedAt = Date.now()
+      log(`too large ${sid}: ${from} -> ${choice.id} (${need} tokens, ${c.kind})`)
+      if (cfg.autoContinue) e.decision = { retry: true, delay: 0 }
+      else log(`switched ${sid} to ${choice.id}; autoContinue off, next message will use it`)
+      return
+    }
+    // No model can take it. A window that is too small is opencode's own business: it compacts
+    // and retries the request once, and compacting here as well would only cost a second one.
+    if (c.kind === "context") {
+      log(`too large ${sid}: no free model takes ${need} tokens; opencode compacts and retries`)
+      return
+    }
+    // A token allowance is not recovered from by any retry: the conversation is compacted for
+    // the next turn and this request is not repeated.
+    const compacted = await sizes.compact(sid, `a request of ${need} tokens does not fit any free model (${c.kind})`)
+    log(`too large ${sid}: no free model takes ${need} tokens; ${compacted ? "compaction requested, the next turn will be smaller" : "the request is not repeated"}`)
+    e.decision = { retry: false }
   }
 
   async function onRetry(e: SessionRetry) {
@@ -492,18 +656,18 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     // A request the prompt hook never routed (a command, say): pick now, or fail fast with no model.
     if (isFreeAuto(from)) {
       const mode = virtualMode(from)
-      const id = await chooser.choose(sid, [], mode, t.difficulty)
-      if (!id) {
+      const choice = await chooser.choose(sid, [], mode, t.difficulty, await sizes.of(sid))
+      if (!choice.id) {
         log(`ERROR no free model available for ${sid}; free/auto left in place, the request will fail`)
         e.decision = { retry: false }
         return
       }
-      await sessions.switchTo(sid, id, undefined, mode)
+      await sessions.switchTo(sid, choice.id, undefined, mode)
 
-      t.activeModel = id
+      t.activeModel = choice.id
       t.modelStartedAt = Date.now()
       t.left.set(from, 1)
-      log(`pick ${sid} -> ${id}`)
+      log(`pick ${sid} -> ${choice.id}`)
       e.decision = { retry: true, delay: 0 }
       return
     }
@@ -514,6 +678,7 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
       cfg,
     )
     if (c.action === "failover") await failover(e, t, from, c, error.message)
+    else if (c.action === "tooLarge") await onTooLarge(e, t, from, c)
     else if (c.action === "wait") log(`retry ${sid} attempt ${e.attempt}: ${error.message.slice(0, 120)} (letting opencode retry)`)
   }
 
@@ -548,16 +713,35 @@ function after(previous: Promise<void>) {
 const plugin = {
   id: "free-router",
   async setup(ctx: RouterContext) {
-    const cfg = loadConfig()
+    const base = loadConfig()
+    // The project this router runs for may allow fewer providers than the rest.
+    const cfg = projectConfig(base, ctx.location?.project)
     secureLog()
     try {
       await maybeRefresh(cfg, ctx)
     } catch (e) {
       log(`refresh check failed: ${errorText(e)}`)
     }
-    const chooser = createChooser(createCandidates(ctx, cfg))
+    if (cfg !== base) log(`project policy: providers ${cfg.allowProviders.length ? cfg.allowProviders.join(",") : "any free"} minus ${cfg.excludeProviders.join(",")}`)
+
+    // What each provider has said it can take, remembered between runs.
+    let learned = loadLearned()
+    const limits = () => learned
+    const record = (id: string, accepted?: number, rejected?: number) => {
+      if (!cfg.learnLimits) return
+      const current = learned[id]
+      learned[id] = {
+        accepted: accepted ?? current?.accepted ?? 0,
+        rejected: rejected ?? current?.rejected ?? 0,
+        at: Date.now(),
+      }
+      saveLearned(learned)
+    }
+
+    const sizes = createSizes(ctx, cfg)
+    const chooser = createChooser(createCandidates(ctx, cfg), cfg, limits)
     const turns = createTurnBook()
-    const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, createSessions(ctx, chooser))
+    const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, createSessions(ctx, chooser), sizes, record)
 
     const refreshTimer = setInterval(() => {
       void maybeRefresh(cfg, ctx).catch(() => {})
@@ -572,6 +756,11 @@ const plugin = {
         t.chain = run
         await run
       }),
+      // The request opencode is about to send is the truest measure of the session's size.
+      await ctx.session.hook("context", (e) => {
+        if (!e.sessionID || !e.messages) return
+        sizes.remember(e.sessionID, contextSize(e.messages).tokens)
+      }),
     ]
 
     // Whether a turn is running comes from events. If the stream ends, every session falls back to
@@ -583,7 +772,10 @@ const plugin = {
           try {
             const sid = optString(asObject(ev.data).sessionID)
             if (sid === undefined) continue
-            if (ev.type === "session.deleted") turns.drop(sid)
+            if (ev.type === "session.deleted") {
+              turns.drop(sid)
+              sizes.forget(sid)
+            }
             else if (ev.type === "session.execution.started") turns.begin(sid)
             else if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(ev.type)) {
               const t = turns.of(sid)

@@ -42,8 +42,7 @@ export function dynamicScore(
   let speed = 0.5
 
   if (durations.length) {
-    const median =
-      durations[Math.floor(durations.length / 2)]
+    const median = durations[Math.floor(durations.length / 2)] ?? 0
 
     const observed = 1 / (1 + median / 15000)
     const confidence = durations.length /
@@ -63,11 +62,12 @@ export function dynamicScore(
     ? Math.max(0, 0.5 - reliability) * 0.30
     : 0
 
+  const [wQuality, wSpeed, wReliability] = weights
   return (
     -instabilityPenalty +
-    q * weights[0] +
-    speed * weights[1] +
-    reliability * weights[2] +
+    q * (wQuality ?? 0) +
+    speed * (wSpeed ?? 0) +
+    reliability * (wReliability ?? 0) +
     (sticky ? 0.03 : 0)
   )
 }

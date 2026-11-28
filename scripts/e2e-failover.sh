@@ -29,7 +29,8 @@ fi
 
 mkdir -p "$work/plugin"
 cp "$repo/src/plugin/index.ts" "$work/plugin/"
-cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$work/"
+cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$repo/src/tokens.mts" \
+   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$work/"
 # The fake provider must count as free; everything else keeps the defaults.
 printf '{"freeTier":{"fakefree":["*"]}}\n' >"$work/config.json"
 cp "$repo/templates/pins.example.json" "$work/pins.json"

@@ -41,6 +41,8 @@ const listed = (key: string) => {
 const near = (c: { input: number; output: number } | undefined, input: number, output: number) => !!c && Math.abs(c.input - input) < 1e-9 && c.output === output
 
 test("decoding a model list entry", () => {
+  // `limit.input` and `limit.output` are read as well: the input limit is the window opencode
+  // plans its compaction against, so the router plans against the same number.
   assert.deepEqual(decodeModel(listed("opencode/nemotron-3.5-super-vl-free")), {
     id: "nemotron-3.5-super-vl-free",
     providerID: "opencode",
@@ -49,7 +51,7 @@ test("decoding a model list entry", () => {
     enabled: true,
     release_date: "2026-10-15T00:00:00.000Z",
     cost: { input: 0, output: 0 },
-    limit: { context: 1048576 },
+    limit: { context: 1048576, input: 1048576, output: 131072 },
     capabilities: { toolcall: true },
   })
   assert.ok(near(decodeModel(listed("opencode/mistral-large-4"))?.cost, 0.68 + 0.07, 2.09), "cache prices are folded into the input price")

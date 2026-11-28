@@ -7,7 +7,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
-import { asArray, asObject, list, optString, readJSON } from "../src/lib.mts"
+import { asArray, asObject, list, optNumber, optString, readJSON } from "../src/lib.mts"
 import { tempWithOpencode } from "./fixtures/fake-opencode.ts"
 
 const RANK = fileURLToPath(new URL("../src/rank.mts", import.meta.url))
@@ -96,7 +96,8 @@ test("refresh ranks eligible models from every source, then serves from cache", 
   )
   const big = models.find(m => m.id === "opencode/big-free")
   assert.ok(big)
-  assert.ok(big.score > 0 && big.score < 1)
+  const score = optNumber(big.score)
+  assert.ok(score !== undefined && score > 0 && score < 1)
   const kept = asArray(readJSON(path.join(dir, "cache", "candidates.json")))
   assert.equal(kept.length, 3)
   assert.ok(!JSON.stringify(kept).includes("sk-secret"), "no credential reaches the cache")

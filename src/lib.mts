@@ -18,6 +18,15 @@ export const isVirtual = (m: ModelRef) =>
   m.providerID === "free" &&
   ["auto", "nix", "quality", "efficient", "adaptive"].includes(m.modelID)
 
+// The window a model offers: the context it can hold and, when the catalog knows it, the
+// smaller input limit and the output limit. opencode plans its compaction against
+// `min(input, context)`, so the router plans against the same number.
+export interface ModelLimit {
+  context: number
+  input?: number | undefined
+  output?: number | undefined
+}
+
 // A model as decodeModel reads it from opencode's model list; only what the router needs.
 export interface ModelInfo {
   id: string
@@ -27,7 +36,7 @@ export interface ModelInfo {
   enabled?: boolean | undefined
   release_date?: string | undefined
   cost?: { input: number; output: number } | undefined
-  limit?: { context: number } | undefined
+  limit?: ModelLimit | undefined
   capabilities?: { toolcall: boolean } | undefined
 }
 
@@ -98,7 +107,10 @@ export function decodeModel(v: unknown): ModelInfo | undefined {
   const id = optString(m.id)
   const providerID = optString(m.providerID)
   if (id === undefined || providerID === undefined) return undefined
-  const context = optNumber(asObject(m.limit).context)
+  const limit = asObject(m.limit)
+  const context = optNumber(limit.context)
+  const input = optNumber(limit.input)
+  const output = optNumber(limit.output)
   const toolcall = optBoolean(asObject(m.capabilities).tools)
   return {
     id,
@@ -108,7 +120,9 @@ export function decodeModel(v: unknown): ModelInfo | undefined {
     enabled: optBoolean(m.enabled),
     release_date: decodeReleased(asObject(m.time).released),
     cost: decodeCost(m.cost),
-    limit: context === undefined ? undefined : { context },
+    limit: context === undefined
+      ? undefined
+      : { context, ...(input === undefined ? {} : { input }), ...(output === undefined ? {} : { output }) },
     capabilities: toolcall === undefined ? undefined : { toolcall },
   }
 }
@@ -132,12 +146,50 @@ export function writeJSONAtomic(file: string, data: unknown) {
   fs.renameSync(tmp, file)
 }
 
-export type CooldownClass = "quota" | "rate" | "server" | "unavailable"
+export type CooldownClass = "quota" | "rate" | "server" | "unavailable" | "context"
+
+// What the router does with the conversation when it no longer fits a model.
+export interface CompactConfig {
+  // May the router ask opencode for a compaction of its own?
+  enabled: boolean
+  // Compact when no eligible model can hold the session.
+  whenNoneFit: boolean
+  // The recent conversation opencode keeps beside a summary (`compaction.keep.tokens`).
+  keepTokens: number
+  // What a compacted session is assumed to weigh: system prompt, tools, summary and the
+  // work in flight. Used only to decide whether a compacted session could fit at all.
+  assumeTokens: number
+  // Two compactions of the same session are at least this far apart.
+  cooldownMinutes: number
+}
+
+// How subagents get their models.
+export interface AgentConfig {
+  // Give subagents that have no model of their own one of the router's free models.
+  enabled: boolean
+  // Give two roles two providers, so parallel subagents do not share a quota.
+  spreadProviders: boolean
+  // How many roles may share one provider.
+  maxPerProvider: number
+  // How often the assignment is refreshed.
+  refreshMinutes: number
+  // Role name -> the specialty its model is picked for.
+  roles: Record<string, string>
+}
+
+// The providers a project may use. `allowProviders` is the strict form: nothing else runs.
+export interface ProjectPolicy {
+  excludeProviders?: string[] | undefined
+  allowProviders?: string[] | undefined
+  minContext?: number | undefined
+}
 
 export interface Config {
   minContext: number
   freeTier: Record<string, string[]>
   excludeProviders: string[]
+  // When set, only these providers are used at all (the strict privacy switch).
+  allowProviders: string[]
   weights: Record<string, number>
   stealthScore: number
   unscoredBase: number
@@ -147,6 +199,16 @@ export interface Config {
   maxSwitchesPerTurn: number
   autoContinue: boolean
   refreshHours: number
+  // The share of a model's window a request may fill before the router looks for another.
+  contextHeadroom: number
+  // Remember what each provider says it can take, and do not offer it more than that.
+  learnLimits: boolean
+  compact: CompactConfig
+  agents: AgentConfig
+  // Per project: by directory (a parent directory covers its children) or "project:<id>".
+  projects: Record<string, ProjectPolicy>
+  // What to do when every eligible model is cooling down: fail, or wait for the first.
+  allCooling: "fail" | "wait"
 }
 
 // User config overrides defaults key by key; the nested maps merge one level deep. A value of the
@@ -158,6 +220,7 @@ export function mergeConfig(user: unknown): Config {
     minContext: optNumber(u.minContext) ?? d.minContext,
     freeTier: { ...d.freeTier, ...entries(u.freeTier, (x) => (isArray(x) ? stringList(x) : undefined)) },
     excludeProviders: isArray(u.excludeProviders) ? stringList(u.excludeProviders) : d.excludeProviders,
+    allowProviders: isArray(u.allowProviders) ? stringList(u.allowProviders) : d.allowProviders,
     weights: { ...d.weights, ...entries(u.weights, optNumber) },
     stealthScore: optNumber(u.stealthScore) ?? d.stealthScore,
     unscoredBase: optNumber(u.unscoredBase) ?? d.unscoredBase,
@@ -167,8 +230,36 @@ export function mergeConfig(user: unknown): Config {
     maxSwitchesPerTurn: optNumber(u.maxSwitchesPerTurn) ?? d.maxSwitchesPerTurn,
     autoContinue: optBoolean(u.autoContinue) ?? d.autoContinue,
     refreshHours: optNumber(u.refreshHours) ?? d.refreshHours,
+    contextHeadroom: optNumber(u.contextHeadroom) ?? d.contextHeadroom,
+    learnLimits: optBoolean(u.learnLimits) ?? d.learnLimits,
+    compact: mergeCompact(asObject(u.compact), d.compact),
+    agents: mergeAgents(asObject(u.agents), d.agents),
+    projects: entries(u.projects, (x) => mergeProject(asObject(x))),
+    allCooling: u.allCooling === "wait" ? "wait" : u.allCooling === "fail" ? "fail" : d.allCooling,
   }
 }
+
+const mergeCompact = (u: JsonObject, d: CompactConfig): CompactConfig => ({
+  enabled: optBoolean(u.enabled) ?? d.enabled,
+  whenNoneFit: optBoolean(u.whenNoneFit) ?? d.whenNoneFit,
+  keepTokens: optNumber(u.keepTokens) ?? d.keepTokens,
+  assumeTokens: optNumber(u.assumeTokens) ?? d.assumeTokens,
+  cooldownMinutes: optNumber(u.cooldownMinutes) ?? d.cooldownMinutes,
+})
+
+const mergeAgents = (u: JsonObject, d: AgentConfig): AgentConfig => ({
+  enabled: optBoolean(u.enabled) ?? d.enabled,
+  spreadProviders: optBoolean(u.spreadProviders) ?? d.spreadProviders,
+  maxPerProvider: optNumber(u.maxPerProvider) ?? d.maxPerProvider,
+  refreshMinutes: optNumber(u.refreshMinutes) ?? d.refreshMinutes,
+  roles: { ...d.roles, ...entries(u.roles, optString) },
+})
+
+const mergeProject = (u: JsonObject): ProjectPolicy => ({
+  ...(isArray(u.excludeProviders) ? { excludeProviders: stringList(u.excludeProviders) } : {}),
+  ...(isArray(u.allowProviders) ? { allowProviders: stringList(u.allowProviders) } : {}),
+  ...(optNumber(u.minContext) === undefined ? {} : { minContext: optNumber(u.minContext) }),
+})
 
 export function loadConfig(dir = DIR) {
   return mergeConfig(readJSON(path.join(dir, "config.json")))
@@ -207,15 +298,39 @@ export const DEFAULT_CONFIG: Config = {
     google: ["*flash*", "*gemma*"],
   },
   excludeProviders: [],
+  // No strict allowlist by default: the free tier list already is one.
+  allowProviders: [],
   weights: { arena_agent: 0.35, arena_webdev: 0.35, arena_text: 0.15, aa_coding: 0.25, aa_agentic: 0.25, aa_intelligence: 0.15 },
   stealthScore: 0.95,
   unscoredBase: 0.25,
   unscoredRecencyMax: 0.1,
   smallPenalty: 0.15,
-  cooldownMinutes: { quota: 360, rate: 10, server: 5, unavailable: 1440 },
+  cooldownMinutes: { quota: 360, rate: 10, server: 5, unavailable: 1440, context: 0 },
   maxSwitchesPerTurn: 3,
   autoContinue: true,
   refreshHours: 6,
+  // A request may fill 85% of a model's window; the rest is for the answer.
+  contextHeadroom: 0.85,
+  learnLimits: true,
+  compact: { enabled: true, whenNoneFit: true, keepTokens: 15000, assumeTokens: 40000, cooldownMinutes: 5 },
+  agents: {
+    enabled: true,
+    spreadProviders: true,
+    maxPerProvider: 1,
+    refreshMinutes: 15,
+    roles: {
+      general: "research",
+      explore: "research",
+      reviewer: "review",
+      security: "security",
+      designer: "design",
+      algorithms: "algorithms",
+    },
+  },
+  projects: {},
+  // Every model cooling down means the request fails; it is never sent to a model that is
+  // known to be out of quota.
+  allCooling: "fail",
 }
 
 // ---------- merge-on-write state ----------
@@ -280,9 +395,49 @@ export const key = (m: ModelInfo) => `${m.providerID}/${m.id}`
 export function isFree(model: ModelInfo, cfg: Config) {
   const provider = model.providerID
   if (cfg.excludeProviders.includes(provider)) return false
+  // A strict allowlist overrides everything: only the providers named here may run.
+  if (cfg.allowProviders.length && !cfg.allowProviders.includes(provider)) return false
   const c = model.cost
   const zero = !!c && c.input === 0 && c.output === 0
   return (cfg.freeTier[provider] ?? []).some((p) => (p === "$zero" ? zero : glob(p, model.id)))
+}
+
+// The project a session belongs to, as far as the router can tell.
+export interface ProjectRef {
+  directory?: string | undefined
+  id?: string | undefined
+}
+
+// The policies that apply to a project: "project:<id>" for an id, a directory path for a
+// directory (a parent directory covers the projects below it).
+export function projectPolicies(cfg: Config, project?: ProjectRef) {
+  const matches: ProjectPolicy[] = []
+  const directory = project?.directory
+  for (const [name, policy] of Object.entries(cfg.projects)) {
+    if (name.startsWith("project:")) {
+      if (project?.id !== undefined && name.slice("project:".length) === project.id) matches.push(policy)
+      continue
+    }
+    if (!directory) continue
+    const root = name.replace(/\/+$/, "")
+    if (directory === root || directory.startsWith(`${root}/`)) matches.push(policy)
+  }
+  return matches
+}
+
+// The config a project runs under: the base one with the project's own rules applied.
+export function projectConfig(cfg: Config, project?: ProjectRef): Config {
+  const policies = projectPolicies(cfg, project)
+  if (!policies.length) return cfg
+  const exclude = new Set(cfg.excludeProviders)
+  let allow = cfg.allowProviders
+  let minContext = cfg.minContext
+  for (const p of policies) {
+    for (const provider of p.excludeProviders ?? []) exclude.add(provider)
+    if (p.allowProviders) allow = p.allowProviders
+    if (p.minContext !== undefined) minContext = Math.max(minContext, p.minContext)
+  }
+  return { ...cfg, excludeProviders: [...exclude], allowProviders: allow, minContext }
 }
 
 const NON_CHAT = /content-safety|guard|lyria|tts|whisper|embed|rerank|image|audio|music|transcri|-live\b/i
@@ -475,6 +630,51 @@ export function screeningScore(cands: ModelInfo[], boards: Record<string, Ranked
 // The model ids of a ranking.json, best first.
 export const rankedIds = (ranking: unknown) => list(asObject(ranking).models, (m) => optString(asObject(m).id))
 
+// ---------- token limits ----------
+
+export type TokenLimitKind = "context" | "rate-window" | "request" | "output"
+
+export interface TokenLimit {
+  kind: TokenLimitKind
+  // Tokens the provider accepts per request, when it said so.
+  accepted?: number | undefined
+  // Tokens the provider refused, when it said so.
+  requested?: number | undefined
+}
+
+const tokenNumber = (s: string | undefined) => (s === undefined ? undefined : Number(s.replace(/[,_\s]/g, "")))
+
+// Groq: "Request too large for model `x` in organization `o` on tokens per minute (TPM):
+// Limit 7000, Requested 46886. Visit ... to learn more."
+const RE_RATE_WINDOW = /tokens per (?:minute|hour|day|month)\s*\([A-Z]+\)[^0-9]*([\d,._]+)[^0-9]+([\d,._]+)/i
+// OpenAI-compatible: "This model's maximum context length is 131072 tokens. However, you
+// requested about 200000 tokens ..."
+const RE_CONTEXT = /maximum context length is\s*([\d,._]+)\s*tokens/i
+const RE_REQUESTED = /requested (?:about\s*)?([\d,._]+)\s*tokens/i
+// "input length (200000) exceeds the context length (131072)"
+const RE_EXCEEDS = /(?:input|prompt) (?:token count|length|size)\s*\(?([\d,._]+)\)?[^0-9]+(?:context|maximum|max)[^0-9]+\(?([\d,._]+)\)?/i
+// Anthropic: "prompt is too long: 200000 tokens > 131072 maximum"
+const RE_TOO_LONG = /prompt is too long:\s*([\d,._]+)\s*tokens\s*>\s*([\d,._]+)\s*maximum/i
+const RE_OUTPUT = /output.{0,24}tokens.{0,24}(?:exceed|limit|maximum)|expected output tokens exceed|max_tokens/i
+
+// What a provider error says about the request's size, or undefined when it says nothing.
+// Only counts are read, never the conversation: the numbers are the whole result.
+export function parseTokenLimit(...texts: (string | undefined)[]): TokenLimit | undefined {
+  const text = texts.filter((t) => typeof t === "string").join(" ")
+  if (!text) return undefined
+  const rate = text.match(RE_RATE_WINDOW)
+  if (rate) return { kind: "rate-window", accepted: tokenNumber(rate[1]), requested: tokenNumber(rate[2]) }
+  const tooLong = text.match(RE_TOO_LONG)
+  if (tooLong) return { kind: "context", requested: tokenNumber(tooLong[1]), accepted: tokenNumber(tooLong[2]) }
+  const exceeds = text.match(RE_EXCEEDS)
+  if (exceeds) return { kind: "context", requested: tokenNumber(exceeds[1]), accepted: tokenNumber(exceeds[2]) }
+  const accepted = tokenNumber(text.match(RE_CONTEXT)?.[1])
+  const requested = tokenNumber(text.match(RE_REQUESTED)?.[1])
+  if (accepted !== undefined || requested !== undefined) return { kind: "context", accepted, requested }
+  if (RE_OUTPUT.test(text)) return { kind: "output" }
+  return undefined
+}
+
 // ---------- failure classification ----------
 
 const RE_QUOTA = /free usage exceeded|usage limit|quota|exhausted|insufficient|credits|limit reached|daily limit|per[- ]day|freeusagelimit/i
@@ -495,7 +695,16 @@ export interface Failover {
   scope?: "provider"
 }
 
-export type FailureDecision = Failover | { action: "wait" } | { action: "ignore" }
+// The request was too big for the model (or for the provider's token allowance). The router
+// moves to a model with room for it; when there is none, opencode's own recovery compacts.
+export interface TooLarge {
+  action: "tooLarge"
+  requested?: number | undefined
+  accepted?: number | undefined
+  kind: TokenLimitKind
+}
+
+export type FailureDecision = Failover | TooLarge | { action: "wait" } | { action: "ignore" }
 
 // A failed model request as opencode's retry hook reports it. `attempt` counts from the last
 // switch and `delay` is the wait opencode would impose before retrying (ms, 0 if it will not retry).
@@ -543,6 +752,11 @@ function failureKind({ type, message, status, body = "" }: FailureInfo) {
 
 // Decide whether the model is to blame (switch) or not (leave opencode's own retry alone).
 export function classifyFailure(f: FailureInfo, cfg: Config): FailureDecision {
+  // A request that was too big is not a broken model: the router looks for one with room.
+  const limit = parseTokenLimit(f.message, f.body)
+  if (limit && limit.kind !== "output") {
+    return { action: "tooLarge", requested: limit.requested, accepted: limit.accepted, kind: limit.kind }
+  }
   if (RE_IGNORE.test(`${f.type} ${f.message}`)) return { action: "ignore" }
   const wait = Math.max(0, f.delay) || 0
   const min = (k: CooldownClass) => cfg.cooldownMinutes[k] * 60e3

@@ -3,7 +3,12 @@
   // opencode-free-router: loaded via OPENCODE_CONFIG by the `opencode-free` wrapper (and the bb agent),
   // merged over your normal opencode config, so plain `opencode` is unaffected. Needs opencode 2.
   // free/auto uses the best generally ranked free model. free/nix uses only a model with a NixBench
-  // screening result. Both stay sticky per session and fail over within their own ranking.
+  // screening result. free/quality, free/efficient and free/adaptive rank the same free models for
+  // quality, for speed and by how hard the task is. All of them stay sticky per session and fail
+  // over within their own ranking.
+  // Compact with a local summary, not a provider checkpoint: a checkpoint only works with the
+  // provider that wrote it, and this router moves a session between free providers.
+  "compaction": { "auto": true, "keep": { "tokens": 15000 }, "background": true },
   "plugins": ["./plugin"],
   "model": "free/auto",
   "providers": {
@@ -29,6 +34,36 @@
         },
         "nix": {
           "name": "Best NixBench-screened free model",
+          "capabilities": {
+            "tools": true
+          },
+          "limit": {
+            "context": 200000,
+            "output": 32000
+          }
+        },
+        "quality": {
+          "name": "Quality - best free model for hard work",
+          "capabilities": {
+            "tools": true
+          },
+          "limit": {
+            "context": 200000,
+            "output": 32000
+          }
+        },
+        "efficient": {
+          "name": "Efficient - fast and reliable free model",
+          "capabilities": {
+            "tools": true
+          },
+          "limit": {
+            "context": 200000,
+            "output": 32000
+          }
+        },
+        "adaptive": {
+          "name": "Adaptive - routes by how hard the task is",
           "capabilities": {
             "tools": true
           },
