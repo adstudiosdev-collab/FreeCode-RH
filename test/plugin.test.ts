@@ -147,7 +147,7 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
   retry?: (e: SessionRetry) => Promise<void> | void
   context?: (e: unknown) => Promise<void> | void
   "http.request"?: (e: { sessionID?: string; kind?: string; request: Request }) => Promise<void> | void
-  "http.response"?: (e: { sessionID?: string; kind?: string; request: Request; response: Response }) => Promise<void> | void
+  "http.response"?: (e: { sessionID?: string; kind?: string; model?: { providerID?: string }; request: Request; response: Response }) => Promise<void> | void
 } = {}
   const disposed = new Array<string>()
   const feed = createFeed()
@@ -1173,6 +1173,69 @@ test("the recovery stops when the session has spent its budget", async () => {
   assert.match(logText(), /intervention 2\/2/)
 })
 
+// What a provider says about its own window, in its own headers. A provider that says it has run
+// out is left alone until it says the window refills, through the router's own provider cooldown.
+// Nothing here reads a response body or a request: only the header numbers.
+const answeredWith = (p: Awaited<ReturnType<typeof start>>, sid: string, providerID: string, headers: Record<string, string>) => {
+  const request = new Request("http://127.0.0.1:9/v1/x", { method: "POST" })
+  return p.hooks["http.response"]?.({
+    sessionID: sid,
+    kind: "primary",
+    model: { providerID },
+    request,
+    response: new Response(null, { status: 200, headers }),
+  })
+}
+
+test("a provider that says it has run out is held until it says it refills", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  await answeredWith(p, "s1", "groq", {
+    "x-ratelimit-remaining-requests": "0",
+    "x-ratelimit-limit-requests": "60",
+    "x-ratelimit-reset-requests": "120s",
+  })
+
+  const state = readState()
+  const cool = state.cooldowns["groq/*"]
+  assert.ok(cool, "the provider is on the router's own provider-wide cooldown")
+  assert.equal(cool.klass, "quota")
+  assert.ok(cool.until > Date.now() + 100_000 && cool.until <= Date.now() + 121_000, "held for the two minutes it said")
+  assert.match(logText(), /quota groq: no requests left, held until .* \(0\/60 left, resets in 120s\)/)
+})
+
+test("a provider with room to spare is not touched", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  await answeredWith(p, "s1", "groq", {
+    "x-ratelimit-remaining-requests": "42",
+    "x-ratelimit-limit-requests": "60",
+    "x-ratelimit-reset-requests": "120s",
+  })
+  assert.deepEqual(readState().cooldowns, {}, "nothing is held")
+  assert.doesNotMatch(logText(), /quota groq: no requests left/)
+})
+
+test("the last request of a window is said out loud, before it is spent", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  await answeredWith(p, "s1", "groq", { "x-ratelimit-remaining-requests": "1", "x-ratelimit-limit-requests": "60" })
+  assert.deepEqual(readState().cooldowns, {}, "one left is not a reason to hold the provider yet")
+  assert.match(logText(), /quota groq: 1\/60 left/, "but it is worth knowing")
+})
+
+test("a provider that says nothing is left exactly as it was", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  await answeredWith(p, "s1", "groq", { "content-type": "text/event-stream" })
+  await answeredWith(p, "s1", "cerebras", { "x-ratelimit-remaining-requests": "5" })
+  assert.deepEqual(readState().cooldowns, {}, "silence is not a number: nothing is held")
+})
+
 test("a deleted session's record of itself goes with it", async () => {
   writeJSON("config.json", { loops: { enabled: true, action: "log", minRepeats: 5 } })
   const p = await start({ sessions: { s1: {} } })
@@ -1262,18 +1325,20 @@ test("a model's own time is kept apart from the time its tools take", async () =
   const p = await start({ sessions: { s1: {} } })
   await p.prompt("s1")
   await p.emit("session.execution.started", "s1")
-  // Two model requests and one tool in between them: the model's own time is the two
-  // generations, and what is left of the turn after both is the tools'.
+  // Two generations of 60 ms each with one tool in between them: the model's own time is the two
+  // generations, and the tool's is the time in between and after them.
+  const gen = 60
+  const tool = 150
   const first = exchange("s1")
   await p.hooks["http.request"]?.(first)
-  await new Promise((r) => setTimeout(r, 60))
+  await new Promise((r) => setTimeout(r, gen))
   await p.hooks["http.response"]?.(first)
   await p.emit("session.step.streamed", "s1")
   // The tool runs here, after the step said its generation was over.
-  await new Promise((r) => setTimeout(r, 60))
+  await new Promise((r) => setTimeout(r, tool))
   const second = exchange("s1")
   await p.hooks["http.request"]?.(second)
-  await new Promise((r) => setTimeout(r, 60))
+  await new Promise((r) => setTimeout(r, gen))
   await p.hooks["http.response"]?.(second)
   await p.emit("session.step.streamed", "s1")
   await p.emit("session.execution.succeeded", "s1")
@@ -1282,9 +1347,9 @@ test("a model's own time is kept apart from the time its tools take", async () =
   assert.equal(events.length, 1)
   const [event] = events as [Record<string, number>]
   const turn = (event?.durationMs ?? 0), inference = (event?.inferenceMs ?? 0), tools = (event?.toolMs ?? 0)
-  assert.ok(turn >= 180, "the whole turn")
-  assert.ok(inference >= 120 && inference < 400, "the model's own time, both requests together")
-  assert.ok(tools >= 100 && tools < 400, "what was left of the turn was the tools")
+  assert.ok(turn >= 2 * gen + tool, `the whole turn (was ${turn})`)
+  assert.ok(inference >= 2 * gen && inference < 2 * gen + 100, `the two generations, and nothing else (was ${inference})`)
+  assert.ok(tools >= tool && tools < tool + 100, `the tool's time, which is the time in between (was ${tools})`)
   assert.ok(turn >= inference + tools, "the turn is the sum of its parts")
 })
 
@@ -1318,21 +1383,21 @@ test("the model's own time runs until the answer is complete, not until its head
   await p.emit("session.execution.started", "s1")
   const streamed = streamingExchange("s1")
   await p.hooks["http.request"]?.(streamed)
-  await new Promise((r) => setTimeout(r, 150))
+  await new Promise((r) => setTimeout(r, 200))
   // The headers arrive early: that alone must not count as the answer.
   await p.hooks["http.response"]?.(streamed)
-  await new Promise((r) => setTimeout(r, 20))
+  await new Promise((r) => setTimeout(r, 30))
   assert.equal(streamed.response.body?.locked, false, "the body is left for opencode to read")
   assert.ok(!perfEvents().length, "nothing is recorded while the answer is still generating")
   // Generation goes on, and opencode says so when it is over.
-  await new Promise((r) => setTimeout(r, 130))
+  await new Promise((r) => setTimeout(r, 200))
   await p.emit("session.step.streamed", "s1")
   await p.emit("session.execution.succeeded", "s1")
 
   const event = perfEvents().find((e) => e.model === "opencode/a-free")
   assert.ok(event, "the turn was recorded")
-  assert.ok((event.inferenceMs ?? 0) >= 280, `the whole generation counts as model time (was ${event.inferenceMs})`)
-  assert.ok((event.inferenceMs ?? 0) < 800, "and nothing beyond it")
+  assert.ok((event.inferenceMs ?? 0) >= 400, `the whole generation counts as model time (was ${event.inferenceMs})`)
+  assert.ok((event.inferenceMs ?? 0) < 1200, "and nothing beyond it")
 })
 
 // A generation that never says it is done (a broken stream, a step that failed) still cost the
@@ -1344,15 +1409,15 @@ test("a generation that never completes still counts the time the model spent", 
   await p.emit("session.execution.started", "s1")
   const open = exchange("s1")
   await p.hooks["http.request"]?.(open)
-  await new Promise((r) => setTimeout(r, 80))
+  await new Promise((r) => setTimeout(r, 150))
   await p.hooks["http.response"]?.(open)
   // No "the step is done streaming" ever comes: the turn ends with the request still open.
-  await new Promise((r) => setTimeout(r, 20))
+  await new Promise((r) => setTimeout(r, 30))
   await p.emit("session.execution.succeeded", "s1")
 
   const event = perfEvents().find((e) => e.model === "opencode/a-free")
   assert.ok(event, "the turn was recorded even though the generation never finished")
-  assert.ok((event.inferenceMs ?? 0) >= 90, `the time it had cost is kept (was ${event.inferenceMs})`)
+  assert.ok((event.inferenceMs ?? 0) >= 170, `the time it had cost is kept (was ${event.inferenceMs})`)
   assert.ok((event.toolMs ?? 0) >= 0, "the rest of the turn is still the tools'")
 })
 
@@ -1395,14 +1460,14 @@ test("a failed step settles what it had in flight", async () => {
   await p.emit("session.execution.started", "s1")
   const broken = exchange("s1")
   await p.hooks["http.request"]?.(broken)
-  await new Promise((r) => setTimeout(r, 70))
+  await new Promise((r) => setTimeout(r, 150))
   await p.hooks["http.response"]?.(broken)
   await p.emit("session.step.failed", "s1")
   await p.emit("session.execution.interrupted", "s1")
 
   const events = perfEvents().filter((e) => e.model === "opencode/a-free")
   assert.equal(events.length, 1, "the turn was recorded")
-  assert.ok((events[0]?.inferenceMs ?? 0) >= 60, `what it had cost is settled (was ${events[0]?.inferenceMs})`)
+  assert.ok((events[0]?.inferenceMs ?? 0) >= 140, `what it had cost is settled (was ${events[0]?.inferenceMs})`)
 })
 
 // A turn with no generation at all (the request failed before the model answered) records no model

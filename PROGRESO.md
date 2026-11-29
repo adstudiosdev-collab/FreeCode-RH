@@ -172,6 +172,26 @@ Implementado:
   subagentes) corre en background con `autonomy.mts` (`mayStart`/`pruneInflight`: una sola tarea de
   cada tipo en vuelo, sin duplicados), y el reloj de inferencia sólo lee eventos, nunca espera.
 
+### 3.6 Cuota con datos del proveedor (prioridad 4, primera parte)
+
+| # | Comprobación | Resultado | Evidencia |
+|---|---|---|---|
+| V15 | ¿Llegan las cabeceras de cuota al hook `http.response`? | **SÍ** | proveedor local que las envía: `headers={"x-ratelimit-remaining-requests":"3","x-ratelimit-remaining-tokens":"4211","x-ratelimit-limit-requests":"60","x-ratelimit-reset-requests":"12s","retry-after":"7"}` |
+| V16 | ¿El proveedor que se declara sin cupo queda en espera? | **SÍ** | ejecución real: `quota opencode: no requests left, held until … (0/60 left, resets in 120s)` y en `state.json`: `"opencode/*": {"until": <now+120s>, "klass":"quota"}` |
+
+Implementado `src/quota.mts` + su lectura en `http.response`:
+
+- Sólo números: `parseCount` / `parseReset` leen `x-ratelimit-remaining-requests`,
+  `x-ratelimit-remaining-tokens`, `x-ratelimit-limit-requests`, `x-ratelimit-reset-requests`. Un
+  proveedor que no dice nada queda «desconocido», **nunca** «sin cupo»: el silencio no es un cero.
+- `verdict`: `out` (sin peticiones y la ventana no ha recargado), `low` (queda una, o el 2 % de la
+  ventana), `ok`, `unknown`. Una respuesta parcial nunca borra un dato anterior.
+- El proveedor sin cupo se pone en el **mismo cooldown de proveedor** que ya usaba el router
+  (`<proveedor>/*`, clase `quota`), hasta exactamente el momento que el proveedor dijo: ni un minuto
+  más. El turno en vuelo no se interrumpe.
+- Nota honesta sobre `freeTier`: **fusiona** con los valores por defecto (añade, no reemplaza). Para
+  *restringir* a unos proveedores concretos está `allowProviders`. Documentado en README, con prueba.
+
 ## 4. Decisiones técnicas
 
 | Decisión | Motivo |

@@ -18,6 +18,9 @@ import { mayStart, pruneInflight } from "../autonomy.mts"
 import type { Inflight } from "../autonomy.mts"
 import { digest, findLoop, loopNotice, mayIntervene, observe, withResult } from "../loops.mts"
 import type { LoopCall, LoopFinding } from "../loops.mts"
+import { observe as observeQuota, verdict as quotaVerdict, holdUntil as quotaHold, describe as describeQuota, prune as pruneQuota } from "../quota.mts"
+import type { QuotaRecord } from "../quota.mts"
+import type { Headers as HeaderReader } from "../quota.mts"
 
 type RouteMode = "general" | "nixbench" | "quality" | "efficient" | "adaptive"
 
@@ -133,7 +136,8 @@ export interface SessionContextHook {
 }
 
 // A provider request on its way out, and its answer on the way back. The router reads nothing of
-// either: only the time between the two, and never the headers.
+// either: only the time between the two — and the quota headers the provider volunteers, which are
+// numbers about its own window and nothing about the request.
 export interface SessionHttpRequest {
   sessionID?: string | undefined
   kind?: string | undefined
@@ -143,6 +147,8 @@ export interface SessionHttpRequest {
 export interface SessionHttpResponse {
   sessionID?: string | undefined
   kind?: string | undefined
+  // The model the answer came from, so the provider whose window it describes is known.
+  model?: { providerID?: string | undefined } | undefined
   request: Request
   response: Response
 }
@@ -931,6 +937,55 @@ function createLoopWatch(cfg: Config, sessions: Sessions, chooser: Chooser) {
   return { called, answered, forget }
 }
 
+// Quota the providers report themselves. A provider that says it has no requests left, and says
+// when the window refills, is left alone until then — through the same provider-wide cooldown the
+// router already uses for an authentication failure, so no new path into the chooser exists.
+function createQuota() {
+  // The last thing each provider said, kept in memory; the log and the state carry the counts.
+  const seen = new Map<string, QuotaRecord>()
+
+  const saw = (providerID: string, headers: Headers | undefined) => {
+    if (!providerID || !headers) return
+    // A header that cannot be read is not a header: the request is not the router's to judge.
+    const read: HeaderReader = (name) => {
+      try {
+        return typeof headers.get === "function" ? headers.get(name) : undefined
+      } catch {
+        return undefined
+      }
+    }
+    const rec = observeQuota(Object.fromEntries(seen), providerID, read)[providerID]
+    if (!rec) return
+    const was = seen.get(providerID)
+    const before = quotaVerdict(was)
+    seen.set(providerID, rec)
+    const now = quotaVerdict(rec)
+    // A provider that has run out is put on hold for exactly as long as it said: not a minute more.
+    if (now === "out" && before !== "out") {
+      const key = `${providerID}/*`
+      const until = quotaHold(rec)
+      update((s) => {
+        const cur = s.cooldowns[key]
+        if (!cur || cur.until < until) s.cooldowns[key] = { until, klass: "quota", reason: `no requests left (${describeQuota(rec)})` }
+      })
+      log(`quota ${providerID}: no requests left, held until ${new Date(until).toISOString()} (${describeQuota(rec)})`)
+      return
+    }
+    // One request left is worth knowing about before it is spent, not after.
+    if (now === "low" && before !== "low") log(`quota ${providerID}: ${describeQuota(rec)}`)
+  }
+
+  // Drop the windows that have had time to refill, so the record cannot grow with a long session.
+  const prune = () => {
+    const kept = pruneQuota(Object.fromEntries(seen))
+    for (const id of [...seen.keys()]) if (kept[id] === undefined) seen.delete(id)
+  }
+
+  const forget = (providerID: string) => void seen.delete(providerID)
+
+  return { saw, forget, prune }
+}
+
 function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: Sessions, sizes: Sizes, record: (id: string, accepted?: number, rejected?: number) => void) {
   const failover = createFailover(cfg, chooser, sessions)
 
@@ -1160,11 +1215,15 @@ const plugin = {
     const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, sessions, sizes, record)
     // Off unless config.loops.enabled; it reads the tool events and keeps hashes only.
     const loops = createLoopWatch(cfg, sessions, chooser)
+    // What the providers say about their own windows, read from their own headers.
+    const quota = createQuota()
     const subagents = createSubagents(ctx, cfg, candidates)
     const timers = new Array<ReturnType<typeof setInterval>>()
 
     timers.push(setInterval(() => {
       void maybeRefresh(cfg, ctx).catch(() => {})
+      // A window that refilled says nothing about the next one: the record is dropped.
+      quota.prune()
     }, 5 * 60e3))
 
     // The router's own background work never runs twice of the same kind: one refresh at a time,
@@ -1217,7 +1276,11 @@ const plugin = {
       // A model's own time: from the request going out to its answer coming back. Nothing a
       // tool does happens in between, and nothing of the request itself is read.
       await ctx.session.hook("http.request", (e) => timing.started(e)),
-      await ctx.session.hook("http.response", (e) => timing.answered(e)),
+      await ctx.session.hook("http.response", (e) => {
+        timing.answered(e)
+        // What the provider said about its own window, in its own headers. Numbers only.
+        quota.saw(e.model?.providerID ?? "", e.response?.headers)
+      }),
     ]
 
     // Whether a turn is running comes from events. If the stream ends, every session falls back to

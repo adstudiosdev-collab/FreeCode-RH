@@ -189,6 +189,8 @@ test("free filter", () => {
   assert.ok(isFree(model("modelscope", "Qwen/Qwen3-235B-A22B-Thinking-2507"), cfg), "ModelScope serves everything free")
   assert.ok(!isFree(model("vercel", "meta/llama-3.3-70b"), cfg), "Vercel's catalog 0 is not free")
   assert.ok(!isFree(model("kilo", "z-ai/glm-5.2:free"), cfg), "gateway clone is not on the allowlist")
+  assert.ok(!isFree(model("openrouter", "a:free"), { ...cfg, allowProviders: ["opencode"] }), "the strict allowlist is the only way to restrict")
+  assert.ok(!isEligible(model("openrouter", "a:free"), { ...cfg, allowProviders: ["opencode"] }, pins), "and it applies to the choice too")
   assert.ok(!isEligible(model("free", "auto"), cfg, pins), "virtual model")
   assert.ok(!isEligible(model("opencode", "y-free", { capabilities: { toolcall: false } }), cfg, pins))
   assert.ok(!isEligible(model("opencode", "y-free", { limit: { context: 32000 } }), cfg, pins))

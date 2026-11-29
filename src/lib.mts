@@ -412,6 +412,9 @@ function glob(pattern: string, s: string) {
 
 export const key = (m: ModelInfo) => `${m.providerID}/${m.id}`
 
+// Whether a model is one the router may use. `freeTier` says how each provider's free plans are
+// recognised, and it MERGES with the defaults (a user adds a provider, they do not lose the rest);
+// `allowProviders` is the strict form — only those providers may run at all.
 export function isFree(model: ModelInfo, cfg: Config) {
   const provider = model.providerID
   if (cfg.excludeProviders.includes(provider)) return false

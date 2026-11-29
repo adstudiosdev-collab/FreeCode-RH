@@ -225,7 +225,7 @@ Everything is optional. Nested maps merge with the defaults key by key.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `freeTier` | see table above | allowlist: provider → model globs; `"$zero"` = models priced 0 |
+| `freeTier` | see table above | allowlist: provider → model globs; `"$zero"` = models priced 0. **Merges with the defaults** — your entries add to them, they do not replace them. To restrict the router to only some providers, set `allowProviders` |
 | `excludeProviders` | `[]` | never use these, e.g. `["openrouter"]` for sensitive code |
 | `allowProviders` | `[]` | when set, only these providers are used at all (the strict switch for private code) |
 | `projects` | `{}` | per project, by directory (`"/srv/private"`, a parent covers its children) or `"project:<id>"`: `excludeProviders`, `allowProviders`, `minContext` |
