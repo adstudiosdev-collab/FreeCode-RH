@@ -15,6 +15,7 @@ import type { Learned } from "../tokens.mts"
 import { assignAgents, agentOptions, agentId, isSubagent, hasModel, roleOf } from "../agents.mts"
 import type { AgentLike } from "../agents.mts"
 import { mayStart, pruneInflight } from "../autonomy.mts"
+import { specialtyScore, useSpecialty, weightsFor } from "../specialty.mts"
 import type { Inflight } from "../autonomy.mts"
 import { digest, findLoop, loopNotice, mayIntervene, observe, withResult } from "../loops.mts"
 import type { LoopCall, LoopFinding } from "../loops.mts"
@@ -163,6 +164,8 @@ interface Turn {
   // How hard the work was classified as, turn after turn: a session's work never gets easier.
   previous?: Difficulty | undefined
   specialty?: string | undefined
+  // How sure that classification is: a guess does not re-order the candidates.
+  specialtyConfidence?: number | undefined
   // When this turn started, for measuring what it waited on.
   at?: number | undefined
   // How often a model failed on this execution.
@@ -184,7 +187,7 @@ interface TurnBook {
 }
 
 interface Chooser {
-  choose(sid: string, exclude?: string[], mode?: RouteMode, difficulty?: Difficulty, need?: number): Promise<Choice>
+  choose(sid: string, ask?: Ask): Promise<Choice>
   setSticky(sid: string, id: string): void
 }
 
@@ -346,8 +349,23 @@ interface Choice {
 const HYSTERESIS = 0.04
 
 // The model a session sticks to, and the one to move it to.
+// What a choice is being made for.
+interface Ask {
+  // Models this choice may not be.
+  exclude?: string[] | undefined
+  mode?: RouteMode | undefined
+  difficulty?: Difficulty | undefined
+  // How big the session is, so a model that cannot hold it is not a candidate.
+  need?: number | undefined
+  // What kind of work it is, when the router knows: the boards it is measured on are weighted for it.
+  specialty?: string | undefined
+  // How sure that classification is. A guess does not re-order anything.
+  confidence?: number | undefined
+}
+
 function createChooser(candidates: (mode?: RouteMode) => Promise<Candidates>, cfg: Config, learned: () => Learned) {
-  async function choose(sid: string, exclude: string[] = [], mode: RouteMode = "general", difficulty: Difficulty = "medium", need = 0): Promise<Choice> {
+  async function choose(sid: string, ask: Ask = {}): Promise<Choice> {
+    const { exclude = [], mode = "general", difficulty = "medium", need = 0, specialty, confidence } = ask
     const state = readState()
     const { ids: ordered, models } = await candidates(mode)
     const sticky = state.sessions[sid]?.model
@@ -361,19 +379,31 @@ function createChooser(candidates: (mode?: RouteMode) => Promise<Candidates>, cf
       return { reason: "tooLarge", window: largestWindow(ordered, models, limits) }
     }
 
-    if (mode === "adaptive" || mode === "quality" || mode === "efficient") {
+    // The boards a speciality cares about re-weight the order, in every mode that re-orders at
+      // all. With no confident speciality the order is left exactly as the ranking had it.
+      const bySpecialty = useSpecialty(specialty, confidence)
+        ? weightsFor(specialty ?? "general", cfg.specialties)
+        : undefined
+      if (bySpecialty || mode === "adaptive" || mode === "quality" || mode === "efficient") {
       const metrics = loadPerformance()
       const ranking = asObject(readJSON(RANKING))
       const scores = new Map<string, number>()
+      // The same boards again, weighted for the work at hand. A model with none of them keeps its
+      // general score: a missing board is not a zero.
+      const boards = new Map<string, Record<string, { pct: number }>>()
 
       for (const item of list(ranking.models, x => asObject(x))) {
-        if (typeof item.id === "string" && typeof item.score === "number") {
-          scores.set(item.id, item.score)
-        }
+        if (typeof item.id !== "string" || typeof item.score !== "number") continue
+        scores.set(item.id, item.score)
+        if (bySpecialty) boards.set(item.id, item.sources as Record<string, { pct: number }>)
       }
 
+      const quality = (id: string) => {
+        if (!bySpecialty) return scores.get(id) ?? 0.25
+        return specialtyScore(boards.get(id), bySpecialty) ?? scores.get(id) ?? 0.25
+      }
       const value = (id: string) =>
-        dynamicScore(scores.get(id) ?? 0.25, metrics.get(id), mode, difficulty, id === sticky)
+        dynamicScore(quality(id), metrics.get(id), mode, difficulty, id === sticky)
       fitting.sort((a, b) => value(b) - value(a))
       // A session keeps its model unless another one is clearly better.
       const best = fitting[0]
@@ -644,7 +674,7 @@ function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
     }
     const info = await sessions.info(sid)
     const mode = sessions.routeMode(info)
-    const to = await chooser.choose(sid, [from], mode, t.difficulty)
+    const to = await chooser.choose(sid, { exclude: [from], mode, difficulty: t.difficulty, specialty: t.specialty, confidence: t.specialtyConfidence })
     if (!to.id) {
       log(`no alternative for ${sid}; staying on ${from} (${c.klass})`)
       return
@@ -926,7 +956,7 @@ function createLoopWatch(cfg: Config, sessions: Sessions, chooser: Chooser) {
     const mode = isFreeAuto(current) ? virtualMode(current) : sessions.routeMode(info)
     // The current model is excluded: the point of the move is a different one, and the router's
     // own stickiness would otherwise hand back the model that is stuck.
-    const choice = await chooser.choose(sid, [current], mode, "medium", 0)
+    const choice = await chooser.choose(sid, { exclude: [current], mode, difficulty: "medium" })
     if (!choice.id || choice.id === current) return
     // A turn in flight is not interrupted: the switch happens where the router already switches
     // models, and the next step picks it up.
@@ -1001,26 +1031,30 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     // How big the session is: a model that cannot hold it is not a candidate, and the size is
     // one of the signals the work is classified from.
     const size = await sizes.of(sid, true)
+    // What the work is, in every mode: the speciality's boards re-weight the order wherever the
+    // router re-orders, and the difficulty is one of the signals the classification reads anyway.
+    // The message is read here and nowhere else.
     t.difficulty = "medium"
-    if (mode === "adaptive") {
-      const prompt = optString(asObject(e.prompt).text)
-      if (prompt !== undefined) {
-        // The message plus what the session already carries: its size, how long it has been
-        // running and what it has already failed at.
-        const task = classifyTask({
-          prompt,
-          tokens: size.tokens,
-          messages: size.messages,
-          failures: t.failures,
-          previous: t.previous,
-        })
-        t.previous = task.difficulty
-        t.difficulty = task.difficulty
-        t.specialty = task.specialty
+    const prompt = optString(asObject(e.prompt).text)
+    if (prompt !== undefined) {
+      // The message plus what the session already carries: its size, how long it has been
+      // running and what it has already failed at.
+      const task = classifyTask({
+        prompt,
+        tokens: size.tokens,
+        messages: size.messages,
+        failures: t.failures,
+        previous: t.previous,
+      })
+      t.previous = task.difficulty
+      t.difficulty = task.difficulty
+      t.specialty = task.specialty
+      t.specialtyConfidence = task.confidence
+      if (mode === "adaptive") {
         log(`adaptive ${sid}: difficulty=${task.difficulty} complexity=${task.complexity} specialty=${task.specialty} tools=${task.needsTools} confidence=${task.confidence}`)
-      } else {
-        log(`adaptive ${sid}: prompt text unavailable`)
       }
+    } else if (mode === "adaptive") {
+      log(`adaptive ${sid}: prompt text unavailable`)
     }
 
     // A fresh turn; also the backstop when the event stream that resets this has died.
@@ -1029,11 +1063,11 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     t.left.clear()
     const sticky = sessions.stickyOf(sid)
     const need = size.tokens
-    let choice = await chooser.choose(sid, [], mode, t.difficulty, need)
+    let choice = await chooser.choose(sid, { mode, difficulty: t.difficulty, need, specialty: t.specialty, confidence: t.specialtyConfidence })
     if (choice.reason === "tooLarge") {
       // Nothing fits. OpenCode's own compaction makes room; then the session is weighed again.
       const compacted = await sizes.compact(sid, `session weighs ${need} tokens, the largest free window is ${choice.window ?? "unknown"}`)
-      if (compacted) choice = await chooser.choose(sid, [], mode, t.difficulty, cfg.compact.assumeTokens)
+      if (compacted) choice = await chooser.choose(sid, { mode, difficulty: t.difficulty, need: cfg.compact.assumeTokens, specialty: t.specialty, confidence: t.specialtyConfidence })
     }
     const id = choice.id
     if (!id) {
@@ -1077,7 +1111,7 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
 
     const info = await sessions.info(sid)
     const mode = sessions.routeMode(info)
-    const choice = await chooser.choose(sid, [from], mode, t.difficulty, need)
+    const choice = await chooser.choose(sid, { exclude: [from], mode, difficulty: t.difficulty, need })
     if (choice.id && t.switches < cfg.maxSwitchesPerTurn) {
       t.switches++
       t.attemptAtSwitch = e.attempt
@@ -1121,7 +1155,7 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     // A request the prompt hook never routed (a command, say): pick now, or fail fast with no model.
     if (isFreeAuto(from)) {
       const mode = virtualMode(from)
-      const choice = await chooser.choose(sid, [], mode, t.difficulty, (await sizes.of(sid)).tokens)
+      const choice = await chooser.choose(sid, { mode, difficulty: t.difficulty, need: (await sizes.of(sid)).tokens, specialty: t.specialty, confidence: t.specialtyConfidence })
       if (!choice.id) {
         log(`ERROR no free model available for ${sid}; free/auto left in place, the request will fail`)
         e.decision = { retry: false }

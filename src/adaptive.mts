@@ -109,9 +109,21 @@ export function classifyTask(signals: TaskSignals | string): TaskClassification 
   if (failures > 0) complexity = Math.max(complexity + 2 * failures, 3)
   if ((s.steps ?? 0) > 6) complexity++
 
-  const specialty = SPECIALTIES.find(([, pattern]) => pattern.test(text))?.[0] ?? "general"
-  // A single weak keyword, or none at all: the classification is a guess.
-  const confidence = Math.max(0, Math.min(1, 0.25 * strong + 0.15 * matched - 0.05 * (matched - strong)))
+  // The specialty is the most specific one, and how many of its words the message actually used is
+  // how much evidence there is for it: one keyword is a hint, four are a claim.
+  let specialty: Specialty = "general"
+  let specialtyHits = 0
+  for (const [name, pattern] of SPECIALTIES) {
+    const hits = [...text.matchAll(new RegExp(pattern.source, "g"))].length
+    if (hits === 0) continue
+    specialty = name
+    specialtyHits = hits
+    break
+  }
+  // A single weak keyword, or none at all: the classification is a guess. The evidence for the
+  // specialty counts as much as the signals for the difficulty, because both are being acted on.
+  const confidence = Math.max(0, Math.min(1,
+    0.25 * strong + 0.15 * matched - 0.05 * (matched - strong) + 0.1 * specialtyHits))
 
   const difficulty: Difficulty =
     complexity >= 7 ? "complex" :

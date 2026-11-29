@@ -34,7 +34,7 @@ fi
 mkdir -p "$work/plugin"
 cp "$repo/src/plugin/index.ts" "$work/plugin/"
 cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$repo/src/tokens.mts" "$repo/src/agents.mts" \
-   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$repo/src/autonomy.mts" "$repo/src/loops.mts" "$repo/src/quota.mts" "$work/"
+   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$repo/src/autonomy.mts" "$repo/src/loops.mts" "$repo/src/quota.mts" "$repo/src/specialty.mts" "$work/"
 # Only the built-in opencode provider counts as free here: the rest of the live catalog belongs to
 # whoever runs the check, and no request of theirs may be spent on it.
 printf '{"freeTier":{"opencode":["*"]},"minContext":8000,"maxSwitchesPerTurn":6}\n' >"$work/config.json"

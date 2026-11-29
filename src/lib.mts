@@ -195,6 +195,8 @@ export interface Config {
   // When set, only these providers are used at all (the strict privacy switch).
   allowProviders: string[]
   weights: Record<string, number>
+  // How each speciality re-weights the boards the ranking already has. Speciality -> board -> weight.
+  specialties: Record<string, Record<string, number>>
   stealthScore: number
   unscoredBase: number
   unscoredRecencyMax: number
@@ -228,6 +230,7 @@ export function mergeConfig(user: unknown): Config {
     excludeProviders: isArray(u.excludeProviders) ? stringList(u.excludeProviders) : d.excludeProviders,
     allowProviders: isArray(u.allowProviders) ? stringList(u.allowProviders) : d.allowProviders,
     weights: { ...d.weights, ...entries(u.weights, optNumber) },
+    specialties: entries(u.specialties, (x) => entries(asObject(x), optNumber)),
     stealthScore: optNumber(u.stealthScore) ?? d.stealthScore,
     unscoredBase: optNumber(u.unscoredBase) ?? d.unscoredBase,
     unscoredRecencyMax: optNumber(u.unscoredRecencyMax) ?? d.unscoredRecencyMax,
@@ -318,6 +321,8 @@ export const DEFAULT_CONFIG: Config = {
   // No strict allowlist by default: the free tier list already is one.
   allowProviders: [],
   weights: { arena_agent: 0.35, arena_webdev: 0.35, arena_text: 0.15, aa_coding: 0.25, aa_agentic: 0.25, aa_intelligence: 0.15 },
+  // Empty: the defaults in specialty.mts stand. Add one to make a speciality weigh a board harder.
+  specialties: {},
   stealthScore: 0.95,
   unscoredBase: 0.25,
   unscoredRecencyMax: 0.1,

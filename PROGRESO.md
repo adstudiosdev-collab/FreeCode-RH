@@ -192,6 +192,24 @@ Implementado `src/quota.mts` + su lectura en `http.response`:
 - Nota honesta sobre `freeTier`: **fusiona** con los valores por defecto (añade, no reemplaza). Para
   *restringir* a unos proveedores concretos está `allowProviders`. Documentado en README, con prueba.
 
+### 3.7 Selección por especialidad (prioridad 4, segunda parte)
+
+`src/specialty.mts` re-pondera **los tableros que el ranking ya tiene** (el `pct` de cada fuente por
+modelo) según el tipo de trabajo:
+
+- Pesos por especialidad: `coding`, `algorithms`, `security`, `design`, `research`, `review`, `docs`.
+  Cada uno pesa los tableros que le importan (`aa_coding`, `arena_agent`, …). Anulables desde
+  `config.json` → `specialties`.
+- **Un tablero en el que el modelo no está no es un cero**: la puntuación se normaliza sobre los
+  pesos presentes, y un modelo sin ninguno de ellos conserva su puntuación general.
+- Sólo actúa con clasificación suficiente (`SPECIALTY_MIN_CONFIDENCE = 0.5`). La confianza ahora
+  cuenta también la evidencia de la especialidad (cuántas de sus palabras aparecieron), no sólo las
+  señales de dificultad.
+- Se aplica en **todos los modos** que reordenan (no sólo `adaptive`): con `free/auto` incluido, que
+  es el que más se usa. Sin especialidad fiable, el orden es exactamente el del ranking.
+- Verificado con dos pruebas depunidad: mismo ranking, tareas distintas → modelos distintos; y un
+  modelo sintableros de la especialidad conserva su puntuación general (ni premiado ni castigado).
+
 ## 4. Decisiones técnicas
 
 | Decisión | Motivo |

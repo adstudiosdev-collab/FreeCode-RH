@@ -1668,6 +1668,63 @@ test("a paid model is never picked, whatever the ranking says", async () => {
   assert.equal(p.calls.switches.filter((s) => s.model.providerID === "openai").length, 0)
 })
 
+// The boards a speciality cares about re-weight the order. A model is only ahead on the boards it is
+// actually on, and a board it is missing from is not a zero.
+
+// A ranking entry as the ranker writes it: a general score and what it did on each board.
+const ranked = (id: string, score: number, sources: Record<string, number>) => ({
+  id, score, reason: "test", sources: Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, { pct: v, value: v }])),
+})
+
+test("the work's speciality re-weights the boards the ranking already has", async () => {
+  // Same general score, opposite strengths: one is better at the boards coding cares about.
+  writeJSON("ranking.json", { models: [
+    ranked("opencode/a-free", 0.5, { aa_coding: 0.9, arena_agent: 0.5 }),
+    ranked("opencode/b-free", 0.5, { aa_coding: 0.1, arena_text: 0.99 }),
+  ] })
+  // A coding task, said with confidence: the model that codes well comes first.
+  writeJSON("config.json", { maxSwitchesPerTurn: 6 })
+  const coding = await start({ sessions: { s1: {} } })
+  await coding.hooks.prompt?.({
+    sessionID: "s1", messageID: "m", prompt: { text: "refactor this module's types and fix the failing unit test" }, delivery: "steer",
+  } as unknown as SessionPrompt)
+  assert.equal(pickOf(coding, "s1")?.id, "a-free", "the model that scores on the coding boards is picked for coding")
+
+  // The same ranking, a research task: the other one comes first. The speciality is what changed.
+  // A fresh session too: free/auto keeps the model a session already sits on, which is its own
+  // documented behaviour, so the only thing that may differ here is the work.
+  writeJSON("state.json", { cooldowns: {}, sessions: {} })
+  const research = await start({ sessions: { s1: {} } })
+  await research.hooks.prompt?.({
+    sessionID: "s1", messageID: "m", prompt: { text: "research and compare these two approaches, analyse the state of the art and run a benchmark" }, delivery: "steer",
+  } as unknown as SessionPrompt)
+  assert.equal(pickOf(research, "s1")?.id, "b-free", "and the one that scores on the text boards is picked for writing")
+})
+
+test("a model with none of a speciality's boards keeps its general score", async () => {
+  // Two models close overall: one is on none of the boards design weighs, the other is on the one
+  // design weighs most. A board a model never sat is not a zero, so the first keeps its general
+  // score rather than being punished for evidence it does not have.
+  writeJSON("ranking.json", { models: [
+    ranked("opencode/a-free", 0.9, { aa_intelligence: 0.99 }),
+    ranked("opencode/b-free", 0.85, { arena_webdev: 0.95 }),
+  ] })
+  const p = await start({ sessions: { s1: {} } })
+  await p.hooks.prompt?.({
+    sessionID: "s1", messageID: "m", prompt: { text: "redesign the interface and layout of the panel, with careful typography and animation" }, delivery: "steer",
+  } as unknown as SessionPrompt)
+  assert.equal(pickOf(p, "s1")?.id, "b-free", "the model that is actually good at what the task is about")
+
+  // The same ranking, no speciality worth acting on: the general score decides, and the order is
+  // the ranking's own.
+  writeJSON("state.json", { cooldowns: {}, sessions: {} })
+  const plain = await start({ sessions: { s1: {} } })
+  await plain.hooks.prompt?.({
+    sessionID: "s1", messageID: "m", prompt: { text: "hello" }, delivery: "steer",
+  } as unknown as SessionPrompt)
+  assert.equal(pickOf(plain, "s1")?.id, "a-free", "the generally better model, when the work is nothing special")
+})
+
 test("a project may allow fewer providers than the rest", async () => {
   writeJSON("config.json", { projects: { "/srv/private": { excludeProviders: ["opencode"], allowProviders: ["nvidia"] } } })
   const private_ = await start({
