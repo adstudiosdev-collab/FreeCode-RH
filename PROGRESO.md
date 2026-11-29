@@ -20,6 +20,14 @@ Opencode del host: v2.4.2. Plugin SDK instalado para tipos: `@opencode/plugin` 2
 | 6 | Recuperación y estabilidad | Mantener failover HTTP/stream validado, cubrir subagentes y herramientas, continuación automática, sin bucles ni reintentos excesivos, nunca elegir modelo suspendido si hay alternativa | `[x]` |
 | 7 | Privacidad y seguridad | Restricciones de proveedores por proyecto, allowlist de proveedores para código privado, nunca modelos de pago, sin credenciales | `[x]` |
 | 8 | Entrega | PROGRESO.md, INFORME_FINAL.md, CHANGELOG, README, plan de instalación/restauración | `[x]` |
+| 9 | Bucle de herramientas | Detectar repetición sin progreso con hashes locales, avisar al modelo, cambiar de modelo con presupuesto, sin ciclos de recuperación | `[x]` |
+| 10 | Autonomía y segundo plano | No bloquear hooks, trabajo largo en background sin duplicados, guía permanente para el agente (`background: true`, no sondear) | `[x]` |
+| 11 | Tiempo de inferencia | Medir hasta el final de la generación (no las cabeceras), atribuir reintentos, subagentes y paralelos | `[x]` |
+| 12 | Cuota del proveedor | Cabeceras `x-ratelimit-*` reales, retención hasta el reset que el proveedor declara, silencio ≠ cero | `[x]` |
+| 13 | Selección por especialidad | Re-ponderar los tableros del ranking según el trabajo; tablero ausente ≠ cero | `[x]` |
+| 14 | Subagentes por conversación | Reparto dinámico entre los hermanos en marcha de cada conversación | `[x]` |
+| 15 | Privacidad auxiliar | El título de un proyecto privado no sale del equipo | `[x]` |
+| 16 | Pruebas e2e e instalación | `e2e-timing.sh`, `e2e-quota.sh`, `e2e-install.sh` (instalación temporal + restauración verificada) | `[x]` |
 
 ## 2. Tareas completadas
 
@@ -283,10 +291,15 @@ interferir).
 | Referencia inicial | `node --test test/*.test.ts` | 81 pruebas, 0 fallos |
 | Tras etapas 1-2 | `node --test test/*.test.ts` | 98 pruebas, 0 fallos |
 | Tras etapas 3 | `node --test test/*.test.ts` | 105 pruebas, 0 fallos |
-| Tras etapas 4-7 | `node --test test/*.test.ts` | **125 pruebas, 0 fallos** |
-| Tras etapas 1-7 | `npx tsc` (TypeScript 7 strict) | **sin errores** (la línea base tenía 12) |
+| Tras etapas 4-7 | `node --test test/*.test.ts` | 125 pruebas, 0 fallos |
+| Tras etapas 1-7 | `npx tsc` (TypeScript 7 strict) | sin errores (la línea base tenía 12) |
 | Tras etapas 1-2 | `./scripts/e2e-token-limits.sh` | **PASS** (failover por límite de tokens, límite aprendido, sticky, fail-fast) |
-| Tras etapas 1-7 | `./scripts/e2e-token-limits.sh` | **PASS** (última ejecución: failover por rechazo del primer modelo, cooldown, sticky, fail-fast; ~6 min porque refresca el ranking) |
+| Tras etapas 1-7 | `./scripts/e2e-token-limits.sh` | **PASS** (~6 min porque refresca el ranking) |
+| **Esta sesión** | `node --test test/*.test.ts` | **195 pruebas, 0 fallos** |
+| **Esta sesión** | `npx tsc` | **sin errores** |
+| **Esta sesión** | `./scripts/e2e-timing.sh` (nuevo) | **PASS** — `inference 878ms covers the whole 782ms generation` |
+| **Esta sesión** | `./scripts/e2e-quota.sh` (nuevo) | **PASS** — retención de 120 s exactos desde el reloj del proveedor, turno en vuelo intacto, turno nuevo falla rápido, proveedor silencioso intacto |
+| **Esta sesión** | `./scripts/e2e-install.sh` (nuevo) | **PASS** — instalación temporal, carga, desinstalación y fuentes establecidas intactas |
 
 Distribución de las pruebas nuevas: `tokens.test.ts` (9), `agents.test.ts` (4),
 `adaptive.test.ts` (7), `performance.test.ts` (5) y 15 en `plugin.test.ts`
