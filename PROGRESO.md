@@ -228,6 +228,21 @@ por rol: los hermanos que importan son los que corren *ahora*.
   conversación acaban en proveedores distintos (y ninguno el del padre); una hija que ya tiene modelo
   libre propio no se toca.
 
+### 3.9 Privacidad: solicitudes auxiliares (prioridad 4, cuarta parte)
+
+| # | Comprobación | Resultado | Evidencia |
+|---|---|---|---|
+| V17 | ¿Se puede evitar la petición auxiliar del título? | **SÍ** | plugin de sonda: `title hook … result set` y **no aparece** `HTTP request out kind=title`, sólo `kind=primary` |
+
+La petición del título lleva la conversación a cualquier modelo. En un proyecto con política
+(`allowProviders` o `excludeProviders`), el router pone `result` con un título construido de la
+primera frase del usuario (`localTitle`, sólo memoria: 60 caracteros, una línea) y **no sale ninguna
+petición auxiliar**. Sin política, el título se deja a opencode.
+
+Pruebas: `localTitle` (recorta, colapsa espacios, ignora al asistente, vacío → `undefined`) y una de
+plugin (proyecto privado → título local + log; proveedor permitido → sin tocar; sin política → sin
+interferir).
+
 ## 4. Decisiones técnicas
 
 | Decisión | Motivo |

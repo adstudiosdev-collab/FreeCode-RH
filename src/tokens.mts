@@ -90,6 +90,19 @@ export function contextSize(messages: readonly unknown[]): ContextSize {
   return { tokens, source: "estimated", messages: messages.length }
 }
 
+// A session's title, from its own first message. Nothing is written anywhere: it is built here, in
+// memory, from text the session already carries, and handed to opencode as the title.
+export function localTitle(messages: readonly unknown[], maxLength = 60): string | undefined {
+  for (const m of messages) {
+    const role = optString(asObject(m).role)
+    if (role !== "user" && role !== "system") continue
+    const text = messageText(m).replace(/\s+/g, " ").trim()
+    if (!text) continue
+    return text.length <= maxLength ? text : `${text.slice(0, maxLength - 1).trimEnd()}…`
+  }
+  return undefined
+}
+
 // ---------- a model's window ----------
 
 // The input window opencode itself uses: the input limit when the catalog has one, capped at

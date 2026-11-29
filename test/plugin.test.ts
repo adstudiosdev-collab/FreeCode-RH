@@ -7,7 +7,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { SessionPrompt, SessionRetry } from "@opencode/plugin/promise/session"
-import type { RouterContext, SessionLike } from "../src/plugin/index.ts"
+import type { RouterContext, SessionLike, SessionTitleHook } from "../src/plugin/index.ts"
 // agents.mts is imported for its types only: it must not load lib.mts before FREE_ROUTER_DIR is set.
 import type { AgentLike } from "../src/agents.mts"
 
@@ -148,6 +148,7 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
   context?: (e: unknown) => Promise<void> | void
   "http.request"?: (e: { sessionID?: string; kind?: string; request: Request }) => Promise<void> | void
   "http.response"?: (e: { sessionID?: string; kind?: string; model?: { providerID?: string }; request: Request; response: Response }) => Promise<void> | void
+  title?: (e: SessionTitleHook) => Promise<void> | void
 } = {}
   const disposed = new Array<string>()
   const feed = createFeed()
@@ -835,7 +836,7 @@ test("a failing event stream is logged and leaves every session not busy", async
 test("cleanup stops the event stream and disposes every hook", async () => {
   const p = await start()
   await p.cleanup?.()
-  assert.deepEqual(p.disposed.sort(), ["context", "http.request", "http.response", "prompt", "retry"])
+  assert.deepEqual(p.disposed.sort(), ["context", "http.request", "http.response", "prompt", "retry", "title"])
   assert.equal(p.feed.aborted, true)
 })
 
@@ -1793,6 +1794,45 @@ test("a project may allow fewer providers than the rest", async () => {
   const p = await start({ models: [listed("opencode/a-free"), listed("nvidia/b-free")], sessions: { s2: {} } })
   await p.prompt("s2")
   assert.equal(pickOf(p, "s2")?.id, "a-free")
+})
+
+// The session's title is an auxiliary request: it carries the conversation to whatever model asks
+// for it. On a project that may not use that provider, the title is built from the session's own
+// first message instead, which costs no request at all. Verified against opencode 2.4.2: setting
+// `result` on the title hook skips the model request.
+test("a private project's title never goes to a provider its policy forbids", async () => {
+  writeJSON("config.json", { projects: { "/srv/private": { excludeProviders: ["opencode"], allowProviders: ["nvidia"] } } })
+  const p = await start({
+    models: [listed("opencode/a-free"), listed("nvidia/b-free")],
+    sessions: { s1: { model: ref("opencode/a-free") } },
+    location: { directory: "/srv/private/api", project: { id: "p1", directory: "/srv/private" } },
+  })
+  const title = p.hooks.title
+  assert.ok(title, "the title hook is registered")
+  const e: SessionTitleHook = {
+    sessionID: "s1",
+    model: { providerID: "opencode" },
+    messages: [{ role: "user", content: [{ type: "text", text: "How do I refactor the payment module's concurrency handling?" }] }],
+  }
+  await title?.(e)
+  assert.equal(e.result, "How do I refactor the payment module's concurrency handling?", "the title comes from the session's own words")
+  assert.match(logText(), /title s1: kept local, opencode is not allowed for this project/)
+
+  // A provider the project may use is left to opencode, whatever its name.
+  const allowed = p.hooks.title
+  const other: SessionTitleHook = {
+    sessionID: "s1",
+    model: { providerID: "nvidia" },
+    messages: [{ role: "user", content: [{ type: "text", text: "the same question" }] }],
+  }
+  await allowed?.(other)
+  assert.equal(other.result, undefined, "nothing of the router's is set: opencode asks the model as usual")
+
+  // Without a project policy, the same request is left alone.
+  const plain = await start({ sessions: { s1: {} } })
+  const free: SessionTitleHook = { sessionID: "s1", model: { providerID: "opencode" }, messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }
+  await plain.hooks.title?.(free)
+  assert.equal(free.result, undefined, "no policy, no interference")
 })
 
 test("a session that cannot be read is not routed, and the failure is only logged", async () => {

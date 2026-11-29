@@ -17,6 +17,7 @@ import {
   effectiveWindow,
   canTake,
   largestWindow,
+  localTitle,
 } from "../src/tokens.mts"
 import {
   mergeConfig,
@@ -197,4 +198,19 @@ test("the router config keeps its defaults when the file says nothing", () => {
   assert.deepEqual(t.projects["/x"], { excludeProviders: ["groq"], minContext: 1 })
   assert.equal(mergeConfig({ compact: 5 }).compact.enabled, true, "a section of the wrong type keeps its defaults")
   assert.equal(mergeConfig({ allowProviders: ["opencode"] }).allowProviders[0], "opencode")
+})
+// A session's title from its own first message: what the title hook hands opencode so a private
+// project's conversation never leaves for a name.
+test("a session's own first words make a title, and nothing else is kept", () => {
+  assert.equal(localTitle([{ role: "user", content: [{ type: "text", text: "How do I refactor the payment module?" }] }]), "How do I refactor the payment module?")
+  // Long first messages are cut, not stored.
+  const long = localTitle([{ role: "user", content: [{ type: "text", text: "x".repeat(200) }] }])
+  assert.ok(long !== undefined && long.length <= 60 && long.endsWith("…"), `cut to ${long?.length}`)
+  // Whitespace is collapsed: a title is one line.
+  assert.equal(localTitle([{ role: "user", text: "  how\n  do\n  I   " }]), "how do I")
+  // The assistant's words are not the session's title.
+  assert.equal(localTitle([{ role: "assistant", content: [{ type: "text", text: "here is how" }] }]), undefined)
+  // An empty session has no title, and opencode is left to ask.
+  assert.equal(localTitle([]), undefined)
+  assert.equal(localTitle([{ role: "user", content: [] }]), undefined, "a message with no text")
 })

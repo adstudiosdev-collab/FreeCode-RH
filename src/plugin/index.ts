@@ -15,6 +15,7 @@ import type { Learned } from "../tokens.mts"
 import { assignAgents, agentOptions, agentId, isSubagent, hasModel, roleOf, spreadSibling } from "../agents.mts"
 import type { AgentLike } from "../agents.mts"
 import { mayStart, pruneInflight } from "../autonomy.mts"
+import { localTitle } from "../tokens.mts"
 import { specialtyScore, useSpecialty, weightsFor } from "../specialty.mts"
 import type { Inflight } from "../autonomy.mts"
 import { digest, findLoop, loopNotice, mayIntervene, observe, withResult } from "../loops.mts"
@@ -99,6 +100,10 @@ export interface RouterContext {
       (name: "prompt", callback: (e: SessionPrompt) => Promise<void> | void): Promise<Registration>
       (name: "retry", callback: (e: SessionRetry) => Promise<void> | void): Promise<Registration>
       (name: "context", callback: (e: SessionContextHook) => Promise<void> | void): Promise<Registration>
+      // The session's title, which opencode asks a model for after a turn. Setting `result` hands
+      // it a title and skips the request (verified against opencode 2.4.2), which is how a private
+      // project keeps its conversation off a provider its policy does not allow.
+      (name: "title", callback: (e: SessionTitleHook) => Promise<void> | void): Promise<Registration>
       // Every provider request and its answer: the only honest measure of a model's own time.
       (name: "http.request", callback: (e: SessionHttpRequest) => Promise<void> | void): Promise<Registration>
       (name: "http.response", callback: (e: SessionHttpResponse) => Promise<void> | void): Promise<Registration>
@@ -134,6 +139,17 @@ export interface SessionContextHook {
   model?: { providerID: string; id: string }
   system?: readonly unknown[]
   messages?: readonly unknown[]
+}
+
+// The session's title, which opencode asks a model for once a turn is over. Setting `result` hands
+// it a title and skips the request.
+export interface SessionTitleHook {
+  sessionID?: string
+  agent?: string
+  model?: { providerID?: string } | undefined
+  system?: readonly unknown[]
+  messages?: readonly unknown[]
+  result?: string
 }
 
 // A provider request on its way out, and its answer on the way back. The router reads nothing of
@@ -1016,6 +1032,15 @@ function createQuota() {
   return { saw, forget, prune }
 }
 
+// Whether this project's policy forbids a provider for the router's own auxiliary requests (the
+// title, and anything else opencode asks a model for on the session's behalf). The policy is the
+// project's own: a strict allowlist, or an explicit exclusion. `cfg` is already the policy applied
+// to this project, so there is nothing to look up per request.
+function auxForbidden(provider: string, cfg: Config) {
+  if (cfg.allowProviders.length) return !cfg.allowProviders.includes(provider)
+  return cfg.excludeProviders.includes(provider)
+}
+
 function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: Sessions, sizes: Sizes, record: (id: string, accepted?: number, rejected?: number) => void) {
   const failover = createFailover(cfg, chooser, sessions)
 
@@ -1306,6 +1331,17 @@ const plugin = {
       await ctx.session.hook("context", (e) => {
         if (!e.sessionID || !e.messages) return
         sizes.remember(e.sessionID, contextSize(e.messages).tokens)
+      }),
+      // The session's title. On a project that may not use this provider, the conversation is not
+      // sent for a name: the title comes from the session's own first message, which costs no
+      // request and leaves nothing behind. On any other project it is left to opencode.
+      await ctx.session.hook("title", (e) => {
+        const provider = e.model?.providerID
+        if (!provider || !auxForbidden(provider, cfg)) return
+        const title = localTitle(e.messages ?? [])
+        if (title === undefined) return
+        e.result = title
+        log(`title ${e.sessionID ?? ""}: kept local, ${provider} is not allowed for this project`)
       }),
       // A model's own time: from the request going out to its answer coming back. Nothing a
       // tool does happens in between, and nothing of the request itself is read.
