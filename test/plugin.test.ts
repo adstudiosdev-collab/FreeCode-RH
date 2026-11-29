@@ -7,7 +7,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { SessionPrompt, SessionRetry } from "@opencode/plugin/promise/session"
-import type { RouterContext, SessionLike, SessionTitleHook } from "../src/plugin/index.ts"
+import type { RouterContext, SessionCompactionHook, SessionLike, SessionTitleHook } from "../src/plugin/index.ts"
 // agents.mts is imported for its types only: it must not load lib.mts before FREE_ROUTER_DIR is set.
 import type { AgentLike } from "../src/agents.mts"
 
@@ -105,17 +105,20 @@ interface FakeOptions {
   synthetic?: (input: { sessionID: string; text: string }) => Promise<unknown>
   // The agents of this install, and the models the router gives them.
   agents?: unknown[] | Error
+  // A gate for the optional agent API: setup must not wait for it before routing sessions.
+  agentWait?: Promise<void>
   // Where this router runs, and which project that is.
   location?: RouterContext["location"]
 }
 
 // The agent editor the router writes through: it reads every agent and updates the ones it is
 // given a model for.
-function agentDomain(agents: unknown[] | Error, applied: Array<{ id: string; model: unknown }>) {
+function agentDomain(agents: unknown[] | Error, applied: Array<{ id: string; model: unknown }>, wait?: Promise<void>) {
   const all: AgentLike[] = agents instanceof Error ? [] : (agents as AgentLike[])
   const list = () => all.map((a) => structuredClone(a))
   return {
     list: async (): Promise<{ data?: readonly AgentLike[] }> => {
+      await wait
       if (agents instanceof Error) throw agents
       return { data: all }
     },
@@ -139,7 +142,7 @@ function agentDomain(agents: unknown[] | Error, applied: Array<{ id: string; mod
   }
 }
 
-function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact, synthetic, agents, location }: FakeOptions = {}) {
+function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact, synthetic, agents, agentWait, location }: FakeOptions = {}) {
   const state = new Map(Object.entries(sessions).map(([sid, s]) => [sid, structuredClone(s)]))
   const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>(), compactions: new Array<string>(), agents: new Array<{ id: string; model: unknown }>(), synthetic: new Array<{ sessionID: string; text: string }>() }
   const hooks: {
@@ -149,6 +152,7 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
   "http.request"?: (e: { sessionID?: string; kind?: string; request: Request }) => Promise<void> | void
   "http.response"?: (e: { sessionID?: string; kind?: string; model?: { providerID?: string }; request: Request; response: Response }) => Promise<void> | void
   title?: (e: SessionTitleHook) => Promise<void> | void
+  compaction?: (e: SessionCompactionHook) => Promise<void> | void
 } = {}
   const disposed = new Array<string>()
   const feed = createFeed()
@@ -195,7 +199,7 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
       }) as RouterContext["session"]["hook"],
     },
     event: { subscribe: subscribe ?? feed.subscribe },
-    ...(agents === undefined ? {} : { agent: agentDomain(agents, calls.agents) }),
+    ...(agents === undefined ? {} : { agent: agentDomain(agents, calls.agents, agentWait) }),
     ...(location === undefined ? {} : { location }),
   }
   return { ctx, calls, hooks, state, disposed, feed }
@@ -836,7 +840,7 @@ test("a failing event stream is logged and leaves every session not busy", async
 test("cleanup stops the event stream and disposes every hook", async () => {
   const p = await start()
   await p.cleanup?.()
-  assert.deepEqual(p.disposed.sort(), ["context", "http.request", "http.response", "prompt", "retry", "title"])
+  assert.deepEqual(p.disposed.sort(), ["compaction", "context", "http.request", "http.response", "prompt", "retry", "title"])
   assert.equal(p.feed.aborted, true)
 })
 
@@ -1016,6 +1020,25 @@ test("what a provider says it cannot take is remembered", async () => {
   assert.equal(q.calls.compactions.length, 0, "the other model has room, so no compaction")
 })
 
+test("an interrupted token-limit failover cannot resurrect the provider's long retry", async () => {
+  const p = await start({
+    sessions: { s1: {} },
+    update: async ({ metadata }) => {
+      if (asObject(asObject(metadata).freeRouter).pick === "opencode/b-free") throw new Error("metadata is read-only")
+    },
+  })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  const refusal = {
+    type: "provider.invalid-request",
+    message: "Request too large for model `a-free` in organization `org` on tokens per minute (TPM): Limit 3000, Requested 6450.",
+    status: 429,
+    delay: 600_000,
+  }
+  assert.deepEqual(await p.retry("s1", refusal), { retry: false }, "a partial switch fails now, never ten minutes later")
+  assert.match(logText(), /retry hook failed s1: metadata is read-only/)
+})
+
 test("a limit the model itself has is learned from the provider's own wording", async () => {
   // The catalog says a million tokens; the provider says what it really takes.
   const models = [listed("opencode/a-free", { limit: { context: 1048576 } }), listed("opencode/b-free", { limit: { context: 200000 } })]
@@ -1108,12 +1131,46 @@ test("subagents without a model get a free model of their own, spread over the p
   assert.match(logText(), /subagents: general=opencode\/a-free \(research\), explore=openrouter\/c-free \(research\) \[setup\]/)
   assert.ok(!p.calls.agents.some((a) => a.id === "reviewer"), "a model of its own is never replaced")
   assert.ok(!p.calls.agents.some((a) => a.id === "build"), "a primary agent keeps the session's routing")
+  assert.ok(!p.calls.agents.some((a) => asObject(a.model).providerID === "openai"), "a paid model is never assigned")
 
   // With nothing left to give, nothing is written.
   const none = await start({ models: [], sessions: {}, agents: AGENTS })
   await settle()
   assert.deepEqual(none.calls.agents, [])
   assert.doesNotMatch(logText(), /WARN subagent models/)
+})
+
+test("a private project's subagents never get a model its policy forbids", async () => {
+  writeJSON("config.json", { projects: { "/srv/private": { excludeProviders: ["opencode"], allowProviders: ["nvidia"] } } })
+  writeJSON("ranking.json", { models: [{ id: "opencode/a-free" }, { id: "nvidia/b-free" }] })
+  const p = await start({
+    models: [listed("opencode/a-free"), listed("nvidia/b-free")],
+    sessions: {},
+    agents: AGENTS,
+    location: { directory: "/srv/private/api", project: { id: "p1", directory: "/srv/private" } },
+  })
+  await settle()
+  assert.ok(p.calls.agents.length > 0, "the subagents were given a model")
+  for (const a of p.calls.agents) assert.equal(asObject(a.model).providerID, "nvidia", `${a.id} stays inside the policy`)
+})
+
+test("an optional subagent assignment never holds the session hooks hostage", async () => {
+  let release: (() => void) | undefined
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const p = fakeContext({ sessions: { s1: {} }, agents: AGENTS, agentWait: gate })
+  const setting = plugin.setup(p.ctx)
+  try {
+    await settle()
+    assert.ok(p.hooks.prompt && p.hooks.retry, "the essential hooks are registered while the optional API is pending")
+    await p.hooks.prompt?.({ sessionID: "s1", messageID: "m", prompt: { text: "hi" }, delivery: "steer" } as unknown as SessionPrompt)
+    assert.equal(p.state.get("s1")?.model?.id, "a-free")
+  } finally {
+    release?.()
+  }
+  const cleanup = await setting
+  await settle()
+  assert.ok(p.calls.agents.length > 0, "the assignment finishes when the optional API answers")
+  await cleanup?.()
 })
 
 test("a subagent assignment that fails is only logged", async () => {
@@ -1349,6 +1406,46 @@ test("a loop on a session the router owns can move it to a fresh model", async (
   assert.match(logText(), /loop s1: 3 identical calls/)
   assert.match(logText(), /model changed to opencode\/[abc]-free/)
   assert.match(logText(), /intervention 1\/3/, "the budget it spent")
+})
+
+// The default is the one mode that can recover by changing models. It is a default, not a rule:
+// `false` is an explicit opt-out and `true` keeps the old global behaviour.
+test("loop protection is on by default in Adaptive, nowhere else, and never against an opt-out", async () => {
+  const sent = new Array<{ sessionID: string; text: string }>()
+  const repeat = async (p: Awaited<ReturnType<typeof start>>, sid: string, n: number) => {
+    for (let i = 0; i < n; i++) {
+      toolCalled(p, sid, `c${i}`, { command: "git status" })
+      await settle()
+      toolDone(p, sid, `c${i}`, [{ type: "text", text: "clean\n" }])
+      await settle()
+    }
+  }
+
+  const adaptive = await start({ sessions: { s1: { model: ref("free/adaptive") } }, synthetic: async (input) => { sent.push(input) } })
+  await adaptive.prompt("s1")
+  await repeat(adaptive, "s1", 6)
+  assert.match(logText(), /loop s1: 5 identical calls/, "the default covers Adaptive")
+  assert.equal(sent.length, 1, "one notice, then the cooldown")
+  assert.equal(adaptive.calls.switches.length, 2, "one recovery switch on top of the pick")
+
+  const general = await start({ sessions: { s2: {} } })
+  await general.prompt("s2")
+  await repeat(general, "s2", 6)
+  assert.doesNotMatch(logText(), /loop s2/, "the default does not police the other modes")
+  assert.equal(general.calls.switches.length, 1)
+
+  writeJSON("config.json", { loops: { enabled: false } })
+  const off = await start({ sessions: { s3: { model: ref("free/adaptive") } }, synthetic: async (input) => { sent.push(input) } })
+  await off.prompt("s3")
+  await repeat(off, "s3", 6)
+  assert.doesNotMatch(logText(), /loop s3/, "an explicit false is respected even in Adaptive")
+  assert.equal(off.calls.switches.length, 1)
+
+  writeJSON("config.json", { loops: { enabled: true, action: "log", minRepeats: 3 } })
+  const everywhere = await start({ sessions: { s4: {} } })
+  await everywhere.prompt("s4")
+  await repeat(everywhere, "s4", 4)
+  assert.match(logText(), /loop s4: 3 identical calls/, "true keeps the old global behaviour")
 })
 
 // ---------- what the router records ----------
@@ -1665,6 +1762,30 @@ test("the answer's body is never read, and nothing of it is recorded", async () 
   assert.ok(!logText().includes(secret), "nor in the log")
 })
 
+// The statistics and the log are the router's only lasting record of a turn. They keep counts,
+// model names and hashes: a prompt, a tool command and its output must not appear in any of them.
+test("no file the router writes keeps a prompt, a tool command or its output", async () => {
+  const secrets = ["PRIVATE-PROMPT-7f3a", "PRIVATE-COMMAND-91b2", "PRIVATE-OUTPUT-55c8"]
+  writeJSON("config.json", { loops: { enabled: true, action: "log", minRepeats: 3 } })
+  const p = await start({ sessions: { s1: {} } })
+  await p.hooks.prompt?.({ sessionID: "s1", messageID: "m", prompt: { text: secrets[0] }, delivery: "steer" } as unknown as SessionPrompt)
+  await p.emit("session.execution.started", "s1")
+  for (let i = 0; i < 4; i++) {
+    toolCalled(p, "s1", `c${i}`, { command: secrets[1] })
+    await settle()
+    toolDone(p, "s1", `c${i}`, [{ type: "text", text: secrets[2] }])
+    await settle()
+  }
+  await p.emit("session.execution.succeeded", "s1")
+  assert.match(logText(), /loop s1: 3 identical calls/, "the turn was watched and the loop was logged")
+  assert.ok(fs.existsSync(file("performance.jsonl")), "and the turn's statistics were written")
+  for (const name of fs.readdirSync(DIR)) {
+    if (name === "config.json" || name === "ranking.json") continue // the fixtures this test wrote
+    const text = fs.readFileSync(file(name), "utf8")
+    for (const secret of secrets) assert.ok(!text.includes(secret), `${name} keeps ${secret}`)
+  }
+})
+
 test("an interrupted turn is recorded as interrupted, not as a failure", async () => {
   const p = await start({ sessions: { s1: {} } })
   await p.prompt("s1")
@@ -1720,6 +1841,30 @@ test("a paid model is never picked, whatever the ranking says", async () => {
   await p.prompt("s1")
   assert.equal(pickOf(p, "s1")?.id, "a-free", "the live free check drops the paid entry")
   assert.equal(p.calls.switches.filter((s) => s.model.providerID === "openai").length, 0)
+})
+
+test("a suspended or disabled model is never picked, even when the ranking names it", async () => {
+  writeJSON("ranking.json", { models: [{ id: "opencode/suspended-free" }, { id: "opencode/off-free" }, { id: "opencode/b-free" }] })
+  const p = await start({
+    models: [
+      listed("opencode/suspended-free", { status: "deprecated" }),
+      listed("opencode/off-free", { enabled: false }),
+      listed("opencode/b-free"),
+    ],
+    sessions: { s1: {} },
+  })
+  await p.prompt("s1")
+  assert.equal(pickOf(p, "s1")?.id, "b-free", "the suspended and disabled entries are not candidates")
+
+  // With nothing else left, the error surfaces: a suspended model is not a fallback.
+  writeJSON("state.json", { cooldowns: {}, sessions: {} })
+  const alone = await start({
+    models: [listed("opencode/suspended-free", { status: "deprecated" })],
+    sessions: { s2: {} },
+  })
+  await alone.prompt("s2")
+  assert.equal(alone.calls.switches.length, 0)
+  assert.match(logText(), /ERROR no free model available for s2/)
 })
 
 // The boards a speciality cares about re-weight the order. A model is only ahead on the boards it is
@@ -1833,6 +1978,91 @@ test("a private project's title never goes to a provider its policy forbids", as
   const free: SessionTitleHook = { sessionID: "s1", model: { providerID: "opencode" }, messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }
   await plain.hooks.title?.(free)
   assert.equal(free.result, undefined, "no policy, no interference")
+})
+
+// A compaction sends the whole conversation to a model. On a project that may not use that
+// provider, the router builds a summary from the messages already in memory and skips the request.
+test("a private project's compaction never goes to a provider its policy forbids", async () => {
+  writeJSON("config.json", { projects: { "/srv/private": { excludeProviders: ["opencode"], allowProviders: ["nvidia"] } } })
+  const p = await start({
+    models: [listed("opencode/a-free"), listed("nvidia/b-free")],
+    sessions: { s1: { model: ref("opencode/a-free") } },
+    location: { directory: "/srv/private/api", project: { id: "p1", directory: "/srv/private" } },
+  })
+  const compaction = p.hooks.compaction
+  assert.ok(compaction, "the compaction hook is registered")
+  const e: SessionCompactionHook = {
+    sessionID: "s1",
+    model: { providerID: "opencode" },
+    messages: [
+      { role: "user", content: [{ type: "text", text: "How do I refactor the payment module?" }] },
+      { role: "assistant", content: [{ type: "text", text: "Start with the concurrency boundary." }] },
+    ],
+  }
+  await compaction?.(e)
+  assert.equal(e.result?.summary, "user: How do I refactor the payment module?\nassistant: Start with the concurrency boundary.",
+    "the summary comes from the conversation already in memory")
+  assert.match(logText(), /compaction s1: kept local, opencode is not allowed for this project/)
+
+  // A provider the project may use is left to opencode.
+  const other: SessionCompactionHook = {
+    sessionID: "s1",
+    model: { providerID: "nvidia" },
+    messages: [{ role: "user", content: [{ type: "text", text: "the same question" }] }],
+  }
+  await compaction?.(other)
+  assert.equal(other.result, undefined, "nothing of the router's is set")
+
+  // Without a project policy, the same request is left alone.
+  const plain = await start({ sessions: { s1: {} } })
+  const free: SessionCompactionHook = { sessionID: "s1", model: { providerID: "opencode" }, messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }] }
+  await plain.hooks.compaction?.(free)
+  assert.equal(free.result, undefined, "no policy, no interference")
+})
+
+test("a compaction the router asks for is refused before it leaves for a forbidden provider", async () => {
+  writeJSON("config.json", {
+    minContext: 1,
+    projects: { "/srv/private": { excludeProviders: ["opencode"], allowProviders: ["nvidia"] } },
+    compact: { enabled: true },
+  })
+  const small = { limit: { context: 1000, output: 100 } }
+  const p = await start({
+    models: [listed("opencode/a-free", small), listed("nvidia/b-free", small)],
+    // The session is on the router's old pick, whose provider the project now forbids: still ours
+    // to route, but not a model its conversation may be compacted on.
+    sessions: { s1: { model: ref("opencode/a-free"), metadata: { freeRouter: { pick: "opencode/a-free" } } } },
+    context: () => [{ role: "assistant", tokens: { input: 50_000 } }],
+    location: { directory: "/srv/private/api", project: { id: "p1", directory: "/srv/private" } },
+  })
+  await p.prompt("s1")
+  assert.deepEqual(p.calls.compactions, [], "no compaction was asked for on a forbidden provider")
+  assert.match(logText(), /compaction of s1 skipped: opencode is not allowed for this project/)
+})
+
+test("a context error on a forbidden model is left to opencode, not compacted by the router", async () => {
+  writeJSON("config.json", {
+    minContext: 1,
+    projects: { "/srv/private": { excludeProviders: ["opencode"], allowProviders: ["nvidia"] } },
+    compact: { enabled: true },
+  })
+  const small = { limit: { context: 1000, output: 100 } }
+  const p = await start({
+    models: [listed("opencode/a-free", small), listed("nvidia/b-free", small)],
+    sessions: { s1: { model: ref("opencode/a-free"), metadata: { freeRouter: { pick: "opencode/a-free" } } } },
+    context: () => [{ role: "assistant", tokens: { input: 150_000 } }],
+    location: { directory: "/srv/private/api", project: { id: "p1", directory: "/srv/private" } },
+  })
+  const overflow = {
+    model: "opencode/a-free",
+    type: "provider.invalid-request",
+    status: 400,
+    message: "This model's maximum context length is 131072 tokens. However, you requested about 150000 tokens.",
+  }
+  assert.deepEqual(await p.retry("s1", overflow), { retry: true, delay: 900_000 },
+    "opencode's own compaction and retry are kept")
+  assert.deepEqual(p.calls.compactions, [], "the router asks for no compaction of its own")
+  assert.match(logText(), /no free model takes 150000 tokens; opencode compacts and retries/)
 })
 
 test("a session that cannot be read is not routed, and the failure is only logged", async () => {

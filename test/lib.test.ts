@@ -207,7 +207,16 @@ test("free filter", () => {
 test("example config agrees with the shipped defaults", () => {
   const example = JSON.parse(fs.readFileSync(new URL("../templates/config.example.json", import.meta.url), "utf8"))
   assert.deepEqual(example.freeTier, cfg.freeTier, "config.example.json freeTier drifted from DEFAULT_CONFIG")
+  assert.deepEqual(example.loops, cfg.loops, "config.example.json loops drifted from DEFAULT_CONFIG")
   assert.equal(example.minContext, cfg.minContext)
+})
+
+test("loop protection defaults to Adaptive and keeps an explicit choice", () => {
+  assert.equal(mergeConfig({}).loops.enabled, "adaptive", "the default is the recoverable mode")
+  assert.equal(mergeConfig({ loops: { enabled: false } }).loops.enabled, false, "an opt-out is respected")
+  assert.equal(mergeConfig({ loops: { enabled: true } }).loops.enabled, true, "the old global switch still works")
+  assert.equal(mergeConfig({ loops: { enabled: "adaptive" } }).loops.enabled, "adaptive")
+  assert.equal(mergeConfig({ loops: { enabled: "yes" } }).loops.enabled, "adaptive", "a wrong value keeps the default")
 })
 
 test("failure classification", () => {

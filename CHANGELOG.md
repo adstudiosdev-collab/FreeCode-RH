@@ -6,11 +6,35 @@ release. A `[minor]` or `[major]` marker in a commit subject picks the bump; oth
 
 ## Unreleased
 
+- **Loop protection is on by default where it can recover.** `loops.enabled` now takes
+  `true | false | "adaptive"` and defaults to `"adaptive"`: only `free/adaptive` is watched, since
+  that is the mode that can answer a loop by changing models. `false` is an explicit opt-out and
+  `true` keeps the old global behaviour. The mode is tracked per request, including after a failover,
+  a session is never intervened twice at once, and failed tool calls count as repetitions too.
+  Proven end to end by `scripts/e2e-loops.sh`: the request after the third repetition carries the
+  notice and already goes to the other model, which finishes the run.
+- **A private project's compaction never leaves for a provider its policy forbids.** The router
+  refuses to ask for such a compaction itself, and on opencode's own compaction hook it sets a
+  summary built from the messages already in memory (`localSummary`), which skips the request. A
+  provider the project may use, and a project with no policy, are left alone.
+- **Two races closed.** A token-limit failover sets its retry decision before the first `await`, so
+  an interrupted failover cannot resurrect the provider's long retry; and the optional subagent
+  assignment runs in the background, so a slow agent API can no longer hold the session hooks
+  hostage.
+- **A suspended model is not a fallback.** A model opencode marks `deprecated` or `enabled: false`
+  is never chosen, even when the ranking names it and nothing else is left; the error surfaces
+  instead. A private project's subagents only get models from providers its policy allows.
+- **The token-limit e2e is deterministic and says why it failed.** `scripts/e2e-token-limits.sh`
+  probes the local opencode catalog, writes a fixed ranking and pins `FREE_ROUTER_RANKING=1` with
+  `allowProviders:["opencode"]`, so no network, no ranking refresh and no real provider can interfere.
+  `KEEP=1` keeps the diagnostics, one `EXIT` trap cleans up on signals too, every stage logs its
+  duration, and a timeout is no longer confused with any other non-zero exit. It now passes in ~42 s.
+
 - **A session that repeats itself is noticed.** The router keeps local hashes of each tool call's
   arguments and of its answer, never either itself, and speaks up when the same pair comes back
   unchanged: a log line with the counts, a synthetic message asking for another strategy, and, once
   per cooldown and only on a session the router may move, a change to a *different* free model for a
-  fresh look at the same context. Off by default. New: `src/loops.mts`, `loops`.
+  fresh look at the same context. New: `src/loops.mts`, `loops`.
 - **The model's own time is measured to the end of its answer, not to its headers.** Reading the
   response body in `http.response` locks the stream opencode still needs (verified: opencode then
   reports `ReadableStream is locked` and retries without ever answering), so the clock now stops on

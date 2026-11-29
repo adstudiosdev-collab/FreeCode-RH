@@ -234,19 +234,22 @@ sitios que la anterior no conozca salvo `cache/token-limits.json`, que se puede 
 
 | Comando | Resultado |
 |---|---|
-| `node --test test/*.test.ts` | **195 pruebas, 0 fallos** |
+| `node --test test/*.test.ts` | **207 pruebas, 0 fallos** |
 | `npx tsc` (strict, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`) | sin errores |
-| `./scripts/e2e-timing.sh` | **PASS** — `inference 878ms covers the whole 782ms generation` |
+| `./scripts/e2e-token-limits.sh` | **PASS en 42 s** — failover por límite de tokens, límite aprendido, sticky, fail-fast; ranking fijo, sin red ni cuota |
+| `./scripts/e2e-loops.sh` | **PASS** — aviso en el cuerpo de la siguiente petición, ya al modelo alternativo; recuperación y sin ciclo A→B→A |
+| `./scripts/e2e-timing.sh` | **PASS** — `inference 883ms covers the whole 787ms generation` |
 | `./scripts/e2e-quota.sh` | **PASS** — proveedor sin cupo retenido 120 s exactos, turno en vuelo intacto, turno nuevo falla rápido, proveedor silencioso intacto |
 | `./scripts/e2e-install.sh` | **PASS** — instalación temporal, carga, desinstalación y fuentes establecidas intactas |
-| `./scripts/e2e-token-limits.sh` | **PASS** (failover por límite de tokens, límite aprendido, sticky, fail-fast) |
 | `./scripts/e2e-failover.sh` | **no ejecutado**: consume cuota real de Zen |
 
-Reparto de las pruebas nuevas de esta sesión: `loops.test.ts` (12), `quota.test.ts` (9),
+Reparto de las pruebas nuevas de aquella sesión: `loops.test.ts` (12), `quota.test.ts` (9),
 `specialty.test.ts` (7), `tokens.test.ts` (1 de `localTitle`), `agents.test.ts` (3 de
 `spreadSibling`), `rank.test.ts` (1 de atribución) y 14 en `plugin.test.ts` (bucle, cuota,
 especialidad, reparto de subagentes, título local, y las fases del tiempo). Los e2e cubren además
 `e2e-timing.sh`, `e2e-quota.sh` y `e2e-install.sh`.
+
+La estabilización posterior (sección 10) añade 12 pruebas más y el e2e `e2e-loops.sh`.
 
 ---
 
@@ -270,8 +273,9 @@ especialidad, reparto de subagentes, título local, y las fases del tiempo). Los
   `allowProviders`; está documentado, pero sigue siendo una sorpresa para quien no lo lee.
 - **No se ha probado contra la instalación estable**, y el e2e antiguo (`e2e-failover.sh`) necesita
   red y modelos reales de Zen, así que no se ejecutó.
-- **El e2e con proveedores simulados tarda unos minutos**, porque su primera ejecución refresca el
-  ranking y descarga los leaderboards. No realiza peticiones de IA, pero sí esa descarga.
+- **Los e2e con proveedores simulados ya no descargan leaderboards**: cada uno sondea el catálogo
+  local de opencode y escribe su propio ranking fijo. `e2e-token-limits.sh` tarda ~42 s y
+  `e2e-loops.sh` ~25 s; ninguno hace peticiones de IA reales.
 - `npm run lint:sh` sigue sin ejecutarse: `shellcheck` no está instalado en este entorno (los scripts
   pasan `sh -n` y los e2e se ejecutan de verdad).
 
@@ -286,6 +290,45 @@ especialidad, reparto de subagentes, título local, y las fases del tiempo). Los
   saber el consumo del día salvo llevando la cuenta uno mismo, y eso es una estimación, no un dato.
 - **Calidad de respuesta.** Las métricas miden funcionamiento, no bondad: no hay señal de contenido.
 - **`npm run test:coverage`** no se ha ejecutado (no es un fallo: no estaba en el alcance).
-- **Los e2e dependen de la red** para el refresco del ranking y los leaderboards. Sin red, la primera
-  ejecución de `e2e-quota.sh` y `e2e-timing.sh` no encuentra modelos libres y falla con un mensaje
-  claro.
+- **Los e2e dependen del catálogo local de opencode**, no de la red: sin ningún modelo gratuito con
+  herramientas en ese catálogo fallan con un mensaje claro. `e2e-failover.sh` sigue siendo el único
+  que necesita red y cuota real, y no se ejecuta.
+
+---
+
+## 10. Estabilización posterior
+
+Sesión dedicada a fiabilidad, sin funcionalidades generales nuevas.
+
+**El e2e de límites ya dice la verdad.** `scripts/e2e-token-limits.sh` tenía dos defectos que se
+retroalimentaban: contaba cualquier salida no cero como «el turno no terminó en 120 s» y preparaba el
+escenario refrescando el ranking real. Ahora `KEEP=1` conserva el diagnóstico, un único trap `EXIT`
+limpia también ante `INT`/`TERM`, cada etapa anota su tiempo y un timeout (`124/137/143`) se distingue
+de cualquier otro fallo. El catálogo se lee con una sonda local y el ranking es un archivo fijo
+(`FREE_ROUTER_RANKING=1`, `allowProviders:["opencode"]`), así que nada externo puede reescribirlo. El
+supuesto timeout no existe: el fallo real era una aserción que esperaba un cooldown donde el diseño
+correcto aprende un techo en `cache/token-limits.json`. La prueba comprueba ese techo y el e2e entero
+tarda 42 s.
+
+**Dos carreras cerradas.** `onTooLarge` fija `decision = { retry: false }` antes del primer `await`
+(y el camino de contexto restaura la decisión de opencode), de modo que un failover interrumpido no
+puede resucitar el reintento largo del proveedor. Y la asignación de subagentes, que es opcional, ya
+no retiene el registro de los hooks de sesión: se hace en `backgroundJob`.
+
+**El antibucles queda activo por defecto sólo en Adaptive**, porque es el modo que puede recuperar
+cambiando de modelo: `loops.enabled` vale `"adaptive"` por defecto, `false` es opt-out y `true`
+conserva el comportamiento global. El modo se sigue en cada petición (también tras un failover), el
+detector no hashea nada fuera de ese modo, y una intervención nunca se duplica en paralelo. Lo verifica
+el nuevo `scripts/e2e-loops.sh`, hermético: cuatro llamadas idénticas al primer modelo, y la petición
+que sigue ya lleva el aviso **y va al otro modelo**, que ejecuta una herramienta distinta y termina con
+`RECOVERED`. Ninguna petición vuelve al modelo atascado.
+
+**La compactación también respeta la privacidad.** Si el proveedor elegido está prohibido por la
+política del proyecto, el router no pide la compactación y el hook `compaction` entrega un resumen
+construido en memoria (`localSummary`), así que la conversación no sale hacia ese proveedor. Además,
+un modelo suspendido o deshabilitado no se elige aunque el ranking lo nombre, los subagentes de un
+proyecto privado sólo reciben proveedores permitidos y una prueba recorre todos los archivos que el
+router escribe para comprobar que ninguno conserva prompt, comando ni salida de herramienta.
+
+Resultado: **207 pruebas y los cinco e2e simulados en verde**, `npx tsc` limpio, sin tocar las
+instalaciones estable ni experimental y sin consumir cuota real.

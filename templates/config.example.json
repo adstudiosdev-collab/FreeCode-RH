@@ -56,7 +56,7 @@
   "projects": {},
   "allCooling": "fail",
   "loops": {
-    "enabled": false,
+    "enabled": "adaptive",
     "minRepeats": 5,
     "windowMs": 300000,
     "action": "model",

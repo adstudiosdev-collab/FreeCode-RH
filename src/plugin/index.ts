@@ -15,10 +15,10 @@ import type { Learned } from "../tokens.mts"
 import { assignAgents, agentOptions, agentId, isSubagent, hasModel, roleOf, spreadSibling } from "../agents.mts"
 import type { AgentLike } from "../agents.mts"
 import { mayStart, pruneInflight } from "../autonomy.mts"
-import { localTitle } from "../tokens.mts"
+import { localSummary, localTitle } from "../tokens.mts"
 import { specialtyScore, useSpecialty, weightsFor } from "../specialty.mts"
 import type { Inflight } from "../autonomy.mts"
-import { digest, findLoop, loopNotice, mayIntervene, observe, withResult } from "../loops.mts"
+import { digest, findLoop, loopNotice, loopsFor, mayIntervene, observe, withResult } from "../loops.mts"
 import type { LoopCall, LoopFinding } from "../loops.mts"
 import { observe as observeQuota, verdict as quotaVerdict, holdUntil as quotaHold, describe as describeQuota, prune as pruneQuota } from "../quota.mts"
 import type { QuotaRecord } from "../quota.mts"
@@ -104,6 +104,10 @@ export interface RouterContext {
       // it a title and skips the request (verified against opencode 2.4.2), which is how a private
       // project keeps its conversation off a provider its policy does not allow.
       (name: "title", callback: (e: SessionTitleHook) => Promise<void> | void): Promise<Registration>
+      // The session's compaction, which carries the whole conversation to a model. Setting `result`
+      // hands opencode a summary and skips the request, which is how a private project keeps its
+      // conversation off a provider its policy does not allow.
+      (name: "compaction", callback: (e: SessionCompactionHook) => Promise<void> | void): Promise<Registration>
       // Every provider request and its answer: the only honest measure of a model's own time.
       (name: "http.request", callback: (e: SessionHttpRequest) => Promise<void> | void): Promise<Registration>
       (name: "http.response", callback: (e: SessionHttpResponse) => Promise<void> | void): Promise<Registration>
@@ -152,6 +156,17 @@ export interface SessionTitleHook {
   result?: string
 }
 
+// A compaction of the session, which sends the whole conversation to a model. Setting `result`
+// replaces it with a summary built here and skips the request.
+export interface SessionCompactionHook {
+  sessionID?: string
+  agent?: string
+  model?: { providerID?: string } | undefined
+  system?: readonly unknown[]
+  messages?: readonly unknown[]
+  result?: { summary: string } | undefined
+}
+
 // A provider request on its way out, and its answer on the way back. The router reads nothing of
 // either: only the time between the two — and the quota headers the provider volunteers, which are
 // numbers about its own window and nothing about the request.
@@ -176,6 +191,8 @@ export interface SessionHttpResponse {
 // from (or free/auto, once picked for), with how many retries a request still on one has been given.
 // `chain`: retry handling runs one at a time per session.
 interface Turn {
+  // The route mode of the last prompt: what the loop protection reads before it hashes anything.
+  mode?: RouteMode | undefined
   difficulty?: Difficulty | undefined
   // How hard the work was classified as, turn after turn: a session's work never gets easier.
   previous?: Difficulty | undefined
@@ -587,9 +604,15 @@ function createSizes(ctx: RouterContext, cfg: Config, onCompact?: (sid: string, 
   const forget = (sid: string) => sizes.delete(sid)
 
   // Ask opencode for its own compaction of the session. It summarizes at the next step
-  // boundary, so it costs one request and frees the room the next turn needs.
-  async function compact(sid: string, why: string) {
+  // boundary, so it costs one request and frees the room the next turn needs. A compaction sends
+  // the conversation to a model, so a project whose policy forbids that model's provider does not
+  // ask for one: the request fails fast instead of leaving the machine.
+  async function compact(sid: string, why: string, model?: string) {
     if (!cfg.compact.enabled) return false
+    if (model && auxForbidden(split(model).providerID, cfg)) {
+      log(`WARN compaction of ${sid} skipped: ${split(model).providerID} is not allowed for this project`)
+      return false
+    }
     const last = compactedAt.get(sid) ?? 0
     if (Date.now() - last < cfg.compact.cooldownMinutes * 60e3) return false
     compactedAt.set(sid, Date.now())
@@ -690,6 +713,7 @@ function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
     }
     const info = await sessions.info(sid)
     const mode = sessions.routeMode(info)
+    t.mode = mode
     const to = await chooser.choose(sid, { exclude: [from], mode, difficulty: t.difficulty, specialty: t.specialty, confidence: t.specialtyConfidence })
     if (!to.id) {
       log(`no alternative for ${sid}; staying on ${from} (${c.klass})`)
@@ -906,23 +930,42 @@ function createTiming() {
 // look at the same context instead of the same answer again. It never re-runs anything itself and
 // never touches a permission; after a session has spent its budget it stays quiet for good, so the
 // recovery cannot become a loop of its own.
-function createLoopWatch(cfg: Config, sessions: Sessions, chooser: Chooser) {
+function createLoopWatch(cfg: Config, turns: TurnBook, sessions: Sessions, chooser: Chooser) {
   // The finished calls of each session, bounded by the window.
   const calls = new Map<string, LoopCall[]>()
   // When this session was last intervened on, and how many times.
   const lastAt = new Map<string, number>()
   const used = new Map<string, number>()
+  // The tool a call belongs to, from the event that announces it. Names are not content.
+  const names = new Map<string, string>()
+  // One intervention at a time per session: two tool results cannot both spend the same budget.
+  const acting = new Set<string>()
 
-  // A tool call was made: remember what was asked.
+  // The rules for this session's mode. Read before anything is hashed: a session the default does
+  // not cover (anything but Adaptive) costs nothing and keeps nothing.
+  const rulesFor = (sid: string) => loopsFor(cfg.loops, turns.of(sid).mode ?? "general")
+
+  const named = (sid: string, callID: string, name: string) => {
+    if (!sid || !callID || !name) return
+    if (!rulesFor(sid).enabled) return
+    names.set(callID, name)
+  }
+
+  // A tool call was made: remember what was asked, and by which tool.
   const called = (sid: string, callID: string, input: unknown) => {
     if (!sid || !callID) return
+    if (!rulesFor(sid).enabled) return
+    const name = names.get(callID)
+    names.delete(callID)
+    const args = name === undefined ? digest(input) : digest(`${name}\n${JSON.stringify(input ?? null)}`)
     const list = calls.get(sid) ?? []
-    calls.set(sid, observe(list, { sessionID: sid, callID, args: digest(input), at: Date.now() }, Date.now(), cfg.loops.windowMs))
+    calls.set(sid, observe(list, { sessionID: sid, callID, args, at: Date.now() }, Date.now(), cfg.loops.windowMs))
   }
 
   // It answered: remember what came back, then see whether this session is repeating itself.
   const answered = (sid: string, callID: string, result: unknown) => {
     if (!sid || !callID) return
+    if (!rulesFor(sid).enabled) return
     calls.set(sid, withResult(calls.get(sid) ?? [], callID, digest(result)))
     check(sid)
   }
@@ -931,56 +974,82 @@ function createLoopWatch(cfg: Config, sessions: Sessions, chooser: Chooser) {
     calls.delete(sid)
     lastAt.delete(sid)
     used.delete(sid)
+    acting.delete(sid)
   }
 
   // Only the cheap, local work happens here; anything that talks to opencode waits for the turn to
   // settle, so an event handler never blocks on the model.
   function check(sid: string) {
-    const finding = findLoop(calls.get(sid) ?? [], cfg.loops, sid)
+    const rules = rulesFor(sid)
+    const finding = findLoop(calls.get(sid) ?? [], rules, sid)
     if (!finding) return
-    const spent = used.get(sid) ?? 0
-    if (!mayIntervene(finding, lastAt.get(sid) ?? 0, spent, cfg.loops)) return
-    used.set(sid, spent + 1)
-    lastAt.set(sid, Date.now())
-    const seconds = Math.round((finding.lastAt - finding.firstAt) / 1000)
-    log(`loop ${sid}: ${finding.repeats} identical calls in ${seconds}s (args ${finding.args}); action ${cfg.loops.action}, intervention ${spent + 1}/${cfg.loops.maxPerSession}`)
-    void act(sid, finding).catch((e) => log(`WARN loop intervention failed for ${sid}: ${errorText(e).slice(0, 160)}`))
+    if (acting.has(sid)) return
+    if (!mayIntervene(finding, lastAt.get(sid) ?? 0, used.get(sid) ?? 0, rules)) return
+    acting.add(sid)
+    void act(sid, finding).catch((e) => log(`WARN loop intervention failed for ${sid}: ${errorText(e).slice(0, 160)}`)).finally(() => acting.delete(sid))
   }
 
   async function act(sid: string, finding: LoopFinding) {
-    if (cfg.loops.action === "log") return
-    if (cfg.loops.action === "warn" || cfg.loops.action === "model") {
-      // Tell the model, once per cooldown: what it is doing is not working.
-      try {
-        await sessions.synthetic(sid, loopNotice(finding))
-      } catch (e) {
-        log(`WARN the loop notice could not be sent to ${sid}: ${errorText(e).slice(0, 160)}`)
-      }
-    }
-    if (cfg.loops.action !== "model") return
+    const t = turns.of(sid)
+    const rules = rulesFor(sid)
+    if (!rules.enabled) return
     // A fresh model on the same context often breaks the rut — but only on a session the router is
     // allowed to move. The same guard the prompt hook uses: a session on a model of the user's own
-    // is not the router's, and a repetition is never a reason to take it over.
-    const info = await sessions.info(sid).catch(() => undefined)
-    if (!info) return
-    const current = await sessions.effectiveModel(info)
-    if (!current) return
-    if (!isFreeAuto(current) && !(await sessions.onPick(sid, current, info))) {
-      log(`loop ${sid}: ${current} is not the router's to move`)
-      return
+    // is not the router's, and a repetition is never a reason to take it over. Checked before the
+    // notice too: a session the router cannot move is not told anything either.
+    let info: SessionLike | undefined
+    let current: string | undefined
+    let mode: RouteMode = t.mode ?? "general"
+    if (rules.action === "model") {
+      info = await sessions.info(sid).catch(() => undefined)
+      if (!info) return
+      current = await sessions.effectiveModel(info)
+      if (!current) return
+      if (!isFreeAuto(current) && !(await sessions.onPick(sid, current, info))) {
+        const seconds = Math.round((finding.lastAt - finding.firstAt) / 1000)
+        log(`loop ${sid}: ${finding.repeats} identical calls in ${seconds}s (args ${finding.args}); action ${rules.action}, not the router's session`)
+        log(`loop ${sid}: ${current} is not the router's to move`)
+        return
+      }
+      mode = isFreeAuto(current) ? virtualMode(current) : sessions.routeMode(info)
     }
-    const mode = isFreeAuto(current) ? virtualMode(current) : sessions.routeMode(info)
+    // The budget and the cooldown are checked again here: the checks above are asynchronous, and a
+    // second result may have arrived while this one was reading the session.
+    const spent = used.get(sid) ?? 0
+    if (!mayIntervene(finding, lastAt.get(sid) ?? 0, spent, rules)) return
+    used.set(sid, spent + 1)
+    lastAt.set(sid, Date.now())
+    const seconds = Math.round((finding.lastAt - finding.firstAt) / 1000)
+    log(`loop ${sid}: ${finding.repeats} identical calls in ${seconds}s (args ${finding.args}); action ${rules.action}, intervention ${spent + 1}/${rules.maxPerSession}`)
+    if (rules.action === "log") return
+    // Tell the model, once per cooldown: what it is doing is not working.
+    try {
+      await sessions.synthetic(sid, loopNotice(finding))
+    } catch (e) {
+      log(`WARN the loop notice could not be sent to ${sid}: ${errorText(e).slice(0, 160)}`)
+    }
+    if (rules.action !== "model" || !current || !info) return
     // The current model is excluded: the point of the move is a different one, and the router's
-    // own stickiness would otherwise hand back the model that is stuck.
-    const choice = await chooser.choose(sid, { exclude: [current], mode, difficulty: "medium" })
+    // own stickiness would otherwise hand back the model that is stuck. The turn's own difficulty
+    // and speciality are kept, so the alternative is the one this work would have been routed to.
+    const choice = await chooser.choose(sid, {
+      exclude: [current],
+      mode,
+      difficulty: t.difficulty ?? "medium",
+      specialty: t.specialty,
+      confidence: t.specialtyConfidence,
+    })
     if (!choice.id || choice.id === current) return
     // A turn in flight is not interrupted: the switch happens where the router already switches
-    // models, and the next step picks it up.
+    // models, and the next step picks it up. The turn's own book is updated too, so the work the
+    // new model does is credited to it.
     await sessions.switchTo(sid, choice.id, info, mode)
+    t.activeModel = choice.id
+    t.modelStartedAt = Date.now()
     log(`loop ${sid}: model changed to ${choice.id} for a fresh look at the same context`)
   }
 
-  return { called, answered, forget }
+  return { called, named, answered, forget }
 }
 
 // Quota the providers report themselves. A provider that says it has no requests left, and says
@@ -1053,6 +1122,8 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     const model = await sessions.effectiveModel(info)
     if (!model || !(isFreeAuto(model) || (await sessions.onPick(sid, model, info)))) return
     const mode = isFreeAuto(model) ? virtualMode(model) : sessions.routeMode(info)
+    // The mode the loop protection reads, kept even after the session is switched to a real model.
+    t.mode = mode
     // How big the session is: a model that cannot hold it is not a candidate, and the size is
     // one of the signals the work is classified from.
     const size = await sizes.of(sid, true)
@@ -1091,7 +1162,7 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     let choice = await chooser.choose(sid, { mode, difficulty: t.difficulty, need, specialty: t.specialty, confidence: t.specialtyConfidence })
     if (choice.reason === "tooLarge") {
       // Nothing fits. OpenCode's own compaction makes room; then the session is weighed again.
-      const compacted = await sizes.compact(sid, `session weighs ${need} tokens, the largest free window is ${choice.window ?? "unknown"}`)
+      const compacted = await sizes.compact(sid, `session weighs ${need} tokens, the largest free window is ${choice.window ?? "unknown"}`, model)
       if (compacted) choice = await chooser.choose(sid, { mode, difficulty: t.difficulty, need: cfg.compact.assumeTokens, specialty: t.specialty, confidence: t.specialtyConfidence })
     }
     const id = choice.id
@@ -1128,6 +1199,11 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
   // is not broken: what is needed is a model with room, or a smaller conversation.
   async function onTooLarge(e: SessionRetry, t: Turn, from: string, c: TooLarge) {
     const sid = e.sessionID
+    // Never inherit a provider's long Retry-After if any part of our own recovery fails. A native
+    // context-window recovery is the one exception: if no other model fits, its original decision
+    // is restored explicitly below. Every other exit is fail-now unless an immediate retry is ready.
+    const original = e.decision
+    e.decision = { retry: false }
     const need = c.requested ?? (await sizes.of(sid)).tokens
     // What the provider said it takes is remembered, so it is not asked for this again.
     record(from, c.accepted, c.requested)
@@ -1136,6 +1212,7 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
 
     const info = await sessions.info(sid)
     const mode = sessions.routeMode(info)
+    t.mode = mode
     const choice = await chooser.choose(sid, { exclude: [from], mode, difficulty: t.difficulty, need })
     if (choice.id && t.switches < cfg.maxSwitchesPerTurn) {
       t.switches++
@@ -1153,12 +1230,13 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     // No model can take it. A window that is too small is opencode's own business: it compacts
     // and retries the request once, and compacting here as well would only cost a second one.
     if (c.kind === "context") {
+      e.decision = original
       log(`too large ${sid}: no free model takes ${need} tokens; opencode compacts and retries`)
       return
     }
     // A token allowance is not recovered from by any retry: the conversation is compacted for
     // the next turn and this request is not repeated.
-    const compacted = await sizes.compact(sid, `a request of ${need} tokens does not fit any free model (${c.kind})`)
+    const compacted = await sizes.compact(sid, `a request of ${need} tokens does not fit any free model (${c.kind})`, from)
     log(`too large ${sid}: no free model takes ${need} tokens; ${compacted ? "compaction requested, the next turn will be smaller" : "the request is not repeated"}`)
     e.decision = { retry: false }
   }
@@ -1180,6 +1258,7 @@ function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: 
     // A request the prompt hook never routed (a command, say): pick now, or fail fast with no model.
     if (isFreeAuto(from)) {
       const mode = virtualMode(from)
+      t.mode = mode
       const choice = await chooser.choose(sid, { mode, difficulty: t.difficulty, need: (await sizes.of(sid)).tokens, specialty: t.specialty, confidence: t.specialtyConfidence })
       if (!choice.id) {
         log(`ERROR no free model available for ${sid}; free/auto left in place, the request will fail`)
@@ -1273,7 +1352,7 @@ const plugin = {
     const sessions = createSessions(ctx, chooser, candidates)
     const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, sessions, sizes, record)
     // Off unless config.loops.enabled; it reads the tool events and keeps hashes only.
-    const loops = createLoopWatch(cfg, sessions, chooser)
+    const loops = createLoopWatch(cfg, turns, sessions, chooser)
     // What the providers say about their own windows, read from their own headers.
     const quota = createQuota()
     const subagents = createSubagents(ctx, cfg, candidates)
@@ -1295,19 +1374,24 @@ const plugin = {
       jobs.push(...live)
       if (!mayStart(jobs, what)) return
       jobs.push({ what, since: Date.now() })
-      void run().finally(() => {
+      void run().catch((e) => {
+        log(`WARN ${what} failed: ${errorText(e).slice(0, 160)}`)
+      }).finally(() => {
         const at = jobs.findIndex((f) => f.what === what)
         if (at >= 0) jobs.splice(at, 1)
       })
     }
 
-    // Subagents get their own models; a failed assignment is only logged.
+    // Subagents get their own models, but this optional assignment is never allowed to hold up the
+    // prompt/retry hooks. A slow or broken agent API must not turn into a provider retry wait.
     if (subagents) {
-      try {
-        await subagents.refresh("setup")
-      } catch (e) {
-        log(`WARN subagent models not read: ${errorText(e).slice(0, 160)}`)
-      }
+      backgroundJob("subagent assignment setup", async () => {
+        try {
+          await subagents.refresh("setup")
+        } catch (e) {
+          log(`WARN subagent models not read: ${errorText(e).slice(0, 160)}`)
+        }
+      })
       timers.push(setInterval(() => {
         backgroundJob("subagent assignment refresh", () => subagents.refresh("timer"))
       }, Math.max(1, cfg.agents.refreshMinutes) * 60e3))
@@ -1342,6 +1426,15 @@ const plugin = {
         if (title === undefined) return
         e.result = title
         log(`title ${e.sessionID ?? ""}: kept local, ${provider} is not allowed for this project`)
+      }),
+      // A compaction sends the whole conversation to the model opencode picked for it. On a project
+      // that may not use that provider, the summary is built from the messages already in memory,
+      // and the request is skipped. The router's own compaction is also refused at its source.
+      await ctx.session.hook("compaction", (e) => {
+        const provider = e.model?.providerID
+        if (!provider || !auxForbidden(provider, cfg)) return
+        e.result = { summary: localSummary(e.messages ?? []) }
+        log(`compaction ${e.sessionID ?? ""}: kept local, ${provider} is not allowed for this project`)
       }),
       // A model's own time: from the request going out to its answer coming back. Nothing a
       // tool does happens in between, and nothing of the request itself is read.
@@ -1500,7 +1593,14 @@ const plugin = {
             // here rather than left to be counted against whatever comes next.
             else if (ev.type === "session.step.failed") timing.settleOpen(sid)
             // What a session asked a tool for, and what came back: the two halves of one call,
-            // hashed. Neither half is kept.
+            // hashed. Neither half is kept. The tool's name comes from the event that announces
+            // the call, so two tools with the same arguments are not the same call.
+            else if (ev.type === "session.tool.input.started") {
+              const d = asObject(ev.data)
+              const callID = optString(d.id)
+              const name = optString(d.name)
+              if (callID !== undefined && name !== undefined) loops.named(sid, callID, name)
+            }
             else if (ev.type === "session.tool.called") {
               const d = asObject(ev.data)
               const callID = optString(d.id)
@@ -1510,6 +1610,12 @@ const plugin = {
               const d = asObject(ev.data)
               const callID = optString(d.id)
               if (callID !== undefined) loops.answered(sid, callID, d.content)
+            }
+            // A tool that fails the same way over and over is a loop too.
+            else if (ev.type === "session.tool.failed") {
+              const d = asObject(ev.data)
+              const callID = optString(d.id)
+              if (callID !== undefined) loops.answered(sid, callID, d.content ?? d.error ?? d.resultState ?? "failed")
             }
           } catch (e) {
             // Never the event itself: it can carry prompts and provider errors.

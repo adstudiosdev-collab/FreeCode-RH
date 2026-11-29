@@ -28,6 +28,7 @@ Opencode del host: v2.4.2. Plugin SDK instalado para tipos: `@opencode/plugin` 2
 | 14 | Subagentes por conversación | Reparto dinámico entre los hermanos en marcha de cada conversación | `[x]` |
 | 15 | Privacidad auxiliar | El título de un proyecto privado no sale del equipo | `[x]` |
 | 16 | Pruebas e2e e instalación | `e2e-timing.sh`, `e2e-quota.sh`, `e2e-install.sh` (instalación temporal + restauración verificada) | `[x]` |
+| 17 | Estabilización | e2e de límites determinista, fail-safe de `onTooLarge`, hooks sin esperas opcionales, antibucles activo en Adaptive, compactación privada, e2e de bucles | `[x]` |
 
 ## 2. Tareas completadas
 
@@ -251,6 +252,59 @@ Pruebas: `localTitle` (recorta, colapsa espacios, ignora al asistente, vacío �
 plugin (proyecto privado → título local + log; proveedor permitido → sin tocar; sin política → sin
 interferir).
 
+### 3.10 Estabilización (etapa 17)
+
+Cuatro frentes, en el orden en que se pidieron.
+
+**1. `scripts/e2e-token-limits.sh` rehecho y diagnosticable.**
+- `KEEP=1` conserva todo el directorio de diagnóstico; un único trap `EXIT` centraliza la limpieza y
+  es seguro ante `INT`/`TERM`; cada etapa escribe su duración en `stages.log` y cada turno su estado
+  en `turns.log`. Un timeout (`124/137/143`) ya no se confunde con cualquier otra salida no cero.
+- La preparación deja de depender de la red y del refresco del ranking: una sonda lee el catálogo
+  local de opencode, se escribe un `ranking.json` fijo de dos modelos antes de los turnos,
+  `allowProviders:["opencode"]` y `FREE_ROUTER_RANKING=1` impiden proveedores reales y refrescos.
+- El fallo `FAIL: the model that refused is not on cooldown` **no era un timeout**: el camino
+  correcto de `tooLarge` aprende el techo en `cache/token-limits.json`, no un cooldown. La prueba
+  verifica ahora ese límite aprendido. Resultado: **42 s**, sin red y sin cuota.
+
+**2. Dos carreras reales eliminadas.**
+- `onTooLarge` fija `e.decision = { retry: false }` **antes** de cualquier `await`: un failover por
+  tamaño interrumpido ya no puede resucitar el reintento largo del proveedor. El camino
+  `kind === "context"` restaura explícitamente la decisión original (opencode compacta y reintenta).
+- La asignación inicial de subagentes se movió a `backgroundJob`: `setup` registra los hooks
+  esenciales aunque `agent.list`/`transform`/`reload` no respondan. Prueba nueva con una puerta que
+  no se abre hasta después de enrutar una sesión.
+
+**3. Antibucles activo por defecto sólo en Adaptive, y compactación privada.**
+- `loops.enabled` admite `true | false | "adaptive"`; el valor por defecto es `"adaptive"`, `false`
+  es opt-out explícito y `true` conserva el comportamiento global anterior. `Turn.mode` se actualiza
+  en `onPrompt`, en el failover, en `onTooLarge` y en el reintento de `free/auto`, así que el modo
+  que manda es el de la petición en curso. El detector no hashea nada si el modo no lo permite,
+  exige ser dueño de la sesión antes de avisar cuando `action === "model"`, reutiliza
+  dificultad/especialidad/confianza del turno, actualiza `activeModel`/`modelStartedAt` al mover y no
+  permite dos intervenciones concurrentes por sesión. También cuenta `session.tool.input.started`
+  (el nombre de la herramienta entra en el digest) y `session.tool.failed`.
+- La compactación pedida por el router se rechaza si el proveedor del modelo actual está prohibido
+  por la política del proyecto, y el nuevo hook `compaction` pone `result.summary` con
+  `localSummary` (sólo memoria: preguntas del usuario y última respuesta, 2000 caracteres) cuando
+  opencode elige un proveedor prohibido. Con proveedor permitido o sin política no interfiere.
+
+**4. Privacidad y selección segura, con pruebas que lo demuestran.**
+- Un modelo `deprecated` o `enabled:false` no se elige aunque el ranking lo nombre, ni como último
+  recurso: sin alternativas el error sale a la superficie.
+- Los subagentes de un proyecto privado sólo reciben modelos de proveedores permitidos.
+- Ningún archivo que el router escribe conserva prompt, comando de herramienta ni su salida: una
+  prueba recorre todos los archivos del directorio tras un turno con tres secretos distintos.
+
+**E2E nuevo: `scripts/e2e-loops.sh`.** Hermético (sonda de catálogo local, ranking fijo,
+`free/adaptive`, `allowProviders:["opencode"]`, `FREE_ROUTER_RANKING=1`, endpoint SSE local). El
+primer modelo repite siempre la misma llamada `shell`; el alternativo responde otra y termina con
+`RECOVERED`. Verifica que el aviso va **en el cuerpo de la primera petición posterior** a la tercera
+repetición, que esa petición ya va al **otro** modelo (la carrera temida no existe: el cambio se
+aplica antes de que opencode construya la siguiente petición), que el alternativo continúa y
+termina, y que ninguna petición vuelve al modelo atascado (sin ciclo A→B→A). El `loops.enabled` del
+config va ausente a propósito: el valor por defecto es parte de lo que se comprueba.
+
 ## 4. Decisiones técnicas
 
 | Decisión | Motivo |
@@ -283,6 +337,13 @@ interferir).
 | 1-2 | `scripts/e2e-token-limits.sh` (nuevo) | e2e con proveedores HTTP simulados: 429 TPM, failover, límite aprendido, sticky, fail-fast |
 | 1-2 | `templates/free.jsonc`, `templates/config.example.json` | Modos virtuales completos y claves de config nuevas |
 | 1-2 | `PROGRESO.md`, CHANGELOG pendiente | Este archivo |
+| 17 | `scripts/e2e-token-limits.sh` | KEEP, trap EXIT único, etapas con tiempos, sonda de catálogo + ranking fijo, límite aprendido en lugar de cooldown |
+| 17 | `scripts/e2e-loops.sh` (nuevo) | e2e hermético del antibucles: aviso en el cuerpo, cambio real de modelo, recuperación, sin ciclo |
+| 17 | `src/plugin/index.ts` | fail-safe de `onTooLarge`, subagentes en `backgroundJob`, `Turn.mode` vivo, hook `compaction`, `sizes.compact` con modelo |
+| 17 | `src/loops.mts`, `src/lib.mts` | `loopsFor` y `loops.enabled: true \| false \| "adaptive"` (por defecto `"adaptive"`), eventos `tool.input.started`/`tool.failed` |
+| 17 | `src/tokens.mts` | `localSummary`: resumen de compactación sin modelo |
+| 17 | `templates/config.example.json`, `test/lib.test.ts` | `loops.enabled: "adaptive"` y prueba de que la plantilla coincide con los defaults |
+| 17 | `test/plugin.test.ts`, `test/tokens.test.ts`, `test/scripts.test.ts` | 12 pruebas nuevas: carreras, modo por defecto, compactación privada, suspendidos, subagentes privados, privacidad de archivos |
 
 ## 6. Resultados de pruebas
 
@@ -300,6 +361,11 @@ interferir).
 | **Esta sesión** | `./scripts/e2e-timing.sh` (nuevo) | **PASS** — `inference 878ms covers the whole 782ms generation` |
 | **Esta sesión** | `./scripts/e2e-quota.sh` (nuevo) | **PASS** — retención de 120 s exactos desde el reloj del proveedor, turno en vuelo intacto, turno nuevo falla rápido, proveedor silencioso intacto |
 | **Esta sesión** | `./scripts/e2e-install.sh` (nuevo) | **PASS** — instalación temporal, carga, desinstalación y fuentes establecidas intactas |
+| Etapa 17 | `node --test test/*.test.ts` | **207 pruebas, 0 fallos** |
+| Etapa 17 | `npx tsc` | **sin errores** |
+| Etapa 17 | `./scripts/e2e-token-limits.sh` | **PASS en 42 s** — sonda 9 s + tres turnos de ~11 s; sin red ni cuota |
+| Etapa 17 | `./scripts/e2e-loops.sh` (nuevo) | **PASS** — 4 llamadas idénticas, aviso en el cuerpo de la siguiente petición ya al modelo alternativo, `RECOVERED`, sin vuelta al modelo atascado |
+| Etapa 17 | `./scripts/e2e-timing.sh`, `e2e-quota.sh`, `e2e-install.sh` | **PASS** los tres, en la misma pasada |
 
 Distribución de las pruebas nuevas: `tokens.test.ts` (9), `agents.test.ts` (4),
 `adaptive.test.ts` (7), `performance.test.ts` (5) y 15 en `plugin.test.ts`
@@ -324,14 +390,25 @@ inferencia frente a herramientas).
 6. La asignación de subagentes y el refresco de ranking en segundo plano provocaron carreras con el
    e2e (el ranking escrito a mano se sobrescribía). El e2e ahora espera al catálogo real y escribe su
    ranking de dos modelos después.
+7. El e2e de límites contaba cualquier salida no cero como «el turno no terminó en 120 s», así que un
+   fallo de aserción se diagnosticaba como timeout. Además su preparación refrescaba el ranking real.
+   Rehecho con ranking fijo y estados distinguidos: el supuesto timeout no se reproduce (etapa 17).
+8. Un failover por tamaño interrumpido entre el cambio de modelo y la escritura de la decisión podía
+   devolver el reintento largo del proveedor. La decisión se fija antes del primer `await`.
+9. La asignación opcional de subagentes retenía el registro de los hooks de sesión: si la API de
+   agentes no respondía, el router no enrutaba nada. Movida a segundo plano.
+10. La sonda del catálogo del e2e de bucles hablaba con el mismo endpoint falso que el turno medido,
+    y sus peticiones contaminaban las aserciones. El registro se trunca al terminar la sonda.
 
 ## 8. Limitaciones conocidas
 
 - La instalación estable (`opencode-free-router-runtime`) **no se ha tocado**: sus fuentes mantienen
   su mtime anterior al inicio de este trabajo (sólo escriben en caliente sus archivos de ejecución).
-- **El e2e con proveedores simulados necesita ~6 minutos** (una primera ejecución que sólo
-  refresca el ranking y descarga los leaderboards) y acceso a Hugging Face para esos leaderboards;
-  no realiza ninguna petición de IA real.
+- Los e2e con proveedores simulados **ya no refrescan el ranking real**: cada uno sondea el catálogo
+  local de opencode y escribe su propio `ranking.json` fijo, así que no necesitan Hugging Face ni
+  consumen cuota. `e2e-token-limits.sh` (~42 s) y `e2e-loops.sh` (~25 s) fijan además
+  `FREE_ROUTER_RANKING=1` y `allowProviders:["opencode"]` para que ningún refresco ni proveedor real
+  pueda interferir.
 - OpenCode 2.4.2 no materializa proveedores declarados en la config cuyo paquete npm no esté
   instalado: para simular un endpoint hay que apuntar un proveedor integrado (p. ej. `opencode`) a
   una dirección local.

@@ -241,7 +241,7 @@ Everything is optional. Nested maps merge with the defaults key by key.
 | `refreshHours` | `6` | re-rank when `ranking.json` is older than this |
 | `contextHeadroom` | `0.85` | the share of a model's window a request may fill before the router looks for another |
 | `specialties` | `{}` | per specialty (`coding`, `algorithms`, `security`, `design`, `research`, `review`, `docs`): board → weight. Overrides the defaults in `src/specialty.mts`, which weigh the ranking's own boards for the work at hand. A model with none of a specialty's boards keeps its general score |
-| `loops` | `{ "enabled": false, "minRepeats": 5, "windowMs": 300000, "action": "model", "cooldownMs": 600000, "maxPerSession": 3 }` | notice a session asking for the same thing and getting the same answer. Only local hashes of a call's arguments and result are kept. `action`: `log`, `warn` (a synthetic message to the model) or `model` (change once per cooldown, only a session the router may move) |
+| `loops` | `{ "enabled": "adaptive", "minRepeats": 5, "windowMs": 300000, "action": "model", "cooldownMs": 600000, "maxPerSession": 3 }` | notice a session asking for the same thing and getting the same answer. Only local hashes of a call's arguments and result are kept. `enabled`: `"adaptive"` (the default) watches only `free/adaptive`, the mode that can recover by changing models; `true` watches every mode and `false` opts out. `action`: `log`, `warn` (a synthetic message to the model) or `model` (change once per cooldown, only a session the router may move) |
 | `learnLimits` | `true` | remember what each provider says it can take, and do not offer it more than that |
 | `compact` | `enabled` true, `whenNoneFit` true, `keepTokens` 15000, `assumeTokens` 40000, `cooldownMinutes` 5 | when the router may ask opencode for its own compaction |
 | `agents` | `enabled` true, `spreadProviders` true, `maxPerProvider` 1, `refreshMinutes` 15, roles below | which subagents the router gives a free model of their own |
@@ -336,6 +336,12 @@ Don't point `free/auto` at confidential or client code. To narrow the pool, `ban
 project its own rules under `projects`. A free tier is not a privacy guarantee: the router treats a
 free provider exactly like any other until you say otherwise. See [SECURITY.md](SECURITY.md).
 
+The auxiliary requests follow the same rules. On a project whose policy forbids the provider opencode
+would use, the session's title comes from its own first words and a compaction is summarised from the
+messages already in memory, so neither the title nor the summary is sent to that provider. Subagents
+are given models inside the same policy, and a model opencode marks deprecated or disabled is never
+chosen, even when the ranking names it.
+
 ### What the router keeps about a session
 
 Only sizes and counts, never words:
@@ -365,6 +371,7 @@ npm run test:coverage         # same, plus coverage/lcov.info (Node 26+)
 npm run lint:sh               # shellcheck
 ./scripts/e2e-failover.sh     # real opencode 2 + a fake 429 provider: failover, stickiness, fail-fast
 ./scripts/e2e-token-limits.sh # simulated providers only: token limits, learned ceilings, fail-fast
+./scripts/e2e-loops.sh        # simulated providers only: the loop notice and the model change that follows it
 ./scripts/e2e-timing.sh       # real opencode 2, one slow local stream: model time vs tool time
 ./scripts/e2e-quota.sh        # real opencode 2, one endpoint that reports x-ratelimit-* headers
 ./scripts/e2e-install.sh      # a temporary install, a load check, an uninstall, and the stable installs untouched
@@ -374,7 +381,10 @@ npm run lint:sh               # shellcheck
 OpenAI-compatible providers, one that answers 429 "tokens per minute" above a few thousand tokens and
 one with room, and checks that the request moves to the model with room, that what the provider said
 it takes is remembered, that the session stays there, and that a run with no eligible model fails at
-once.
+once. `e2e-loops.sh` works the same way: the first model repeats one tool call, and the check reads
+the endpoint's own log to see that the request after the third repetition carries the loop notice and
+goes to the *other* model, which then finishes the run. Both probe the local opencode catalog and
+write a fixed ranking, so no ranking refresh can race them, and `KEEP=1` keeps their diagnostics.
 
 Every push to `master` that changes shipped code (`src`, `bin`, `templates`, the install scripts,
 `package.json`) is tagged and released automatically. Write entries under `## Unreleased` in

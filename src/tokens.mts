@@ -103,6 +103,28 @@ export function localTitle(messages: readonly unknown[], maxLength = 60): string
   return undefined
 }
 
+// A summary of a conversation built without asking any model: the user's own words and the last
+// answer, shortened. It is used only when a project's policy forbids the provider that opencode
+// would use for a compaction. Nothing leaves the machine: the text comes from messages the session
+// already carries and is handed back to opencode in memory.
+export function localSummary(messages: readonly unknown[], maxLength = 2000): string {
+  const lines = new Array<string>()
+  for (const m of messages) {
+    if (optString(asObject(m).role) !== "user") continue
+    const text = messageText(m).replace(/\s+/g, " ").trim()
+    if (text) lines.push(`user: ${text}`)
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (optString(asObject(messages[i]).role) !== "assistant") continue
+    const text = messageText(messages[i]).replace(/\s+/g, " ").trim()
+    if (text) lines.push(`assistant: ${text}`)
+    break
+  }
+  const joined = lines.join("\n")
+  if (!joined) return "Conversation compacted locally; earlier content omitted."
+  return joined.length <= maxLength ? joined : `${joined.slice(0, maxLength - 1).trimEnd()}…`
+}
+
 // ---------- a model's window ----------
 
 // The input window opencode itself uses: the input limit when the catalog has one, capped at

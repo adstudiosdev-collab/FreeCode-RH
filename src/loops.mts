@@ -27,8 +27,10 @@ export interface LoopCall {
 
 // When to speak up, and what to do about it.
 export interface LoopConfig {
-  // Detection on at all. Off by default: nobody's session is policed unless they ask for it.
-  enabled: boolean
+  // Where detection is on. The default is "adaptive" only: the mode that asks the router to choose
+  // per turn is the one that can recover by changing models. `true` turns it on everywhere and
+  // `false` is an explicit opt-out, so a user's choice is never overridden by the default.
+  enabled: boolean | "adaptive"
   // How many identical calls (same arguments, same answer) inside the window before it is a loop.
   minRepeats: number
   // How far back identical calls are counted, in ms. A command repeated an hour later after real
@@ -47,7 +49,7 @@ export interface LoopConfig {
 // The defaults: conservative. A loop has to be unmistakable before the router says anything, and it
 // never acts more than once per session inside its cooldown.
 export const DEFAULT_LOOPS: LoopConfig = {
-  enabled: false,
+  enabled: "adaptive",
   minRepeats: 5,
   windowMs: 5 * 60e3,
   action: "model",
@@ -105,6 +107,13 @@ export function repetitions(calls: readonly LoopCall[]): Map<string, { count: nu
     } else seen.set(key, { count: 1, firstAt: c.at, lastAt: c.at })
   }
   return seen
+}
+
+// The rules as they apply to one mode. A config is never passed around with `"adaptive"` still in
+// it: that string is truthy, and a detector that read it as a boolean would police every mode.
+export function loopsFor(cfg: LoopConfig, mode: string): LoopConfig {
+  const on = cfg.enabled === true || (cfg.enabled === "adaptive" && mode === "adaptive")
+  return on ? { ...cfg, enabled: true } : { ...cfg, enabled: false }
 }
 
 // The worst repetition in a session right now, if it is past the configured count. Only calls from

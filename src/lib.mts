@@ -273,7 +273,7 @@ const mergeProject = (u: JsonObject): ProjectPolicy => ({
 
 // Loop detection merges key by key; a wrong value keeps the default.
 const mergeLoops = (u: JsonObject, d: LoopConfig): LoopConfig => ({
-  enabled: optBoolean(u.enabled) ?? d.enabled,
+  enabled: optBoolean(u.enabled) ?? (u.enabled === "adaptive" ? "adaptive" : d.enabled),
   minRepeats: optNumber(u.minRepeats) ?? d.minRepeats,
   windowMs: optNumber(u.windowMs) ?? d.windowMs,
   action: u.action === "log" || u.action === "warn" || u.action === "model" ? u.action : d.action,

@@ -144,11 +144,31 @@ test("every module the plugin imports is installed, uninstalled and e2e-copied",
 
   const read = (name: string) => fs.readFileSync(new URL(`../scripts/${name}`, import.meta.url), "utf8")
   for (const m of imported) {
-    for (const [script, needle] of [["install.sh", `$repo/src/${m}`], ["e2e-failover.sh", `$repo/src/${m}`], ["e2e-token-limits.sh", `$repo/src/${m}`], ["e2e-timing.sh", `$repo/src/${m}`]] as const) {
+    for (const [script, needle] of [["install.sh", `$repo/src/${m}`], ["e2e-failover.sh", `$repo/src/${m}`], ["e2e-token-limits.sh", `$repo/src/${m}`], ["e2e-timing.sh", `$repo/src/${m}`], ["e2e-loops.sh", `$repo/src/${m}`]] as const) {
       assert.ok(read(script).includes(needle), `${script} does not copy ${m}`)
     }
     assert.ok(read("uninstall.sh").includes(`$dir/${m}`), `uninstall.sh does not remove ${m}`)
   }
+})
+
+test("an upgrade preserves every existing configuration and runtime data file byte for byte", (t) => {
+  const { root, dir } = setup(t)
+  assert.equal(install(root, dir).status, 0)
+  const existing: Record<string, string> = {
+    "free.jsonc": '{\n  // keep my providers and model\n  "plugins": ["./plugin"],\n  "model": "free/adaptive",\n  "providers": {"mine": {"settings": {"apiKey": "local-only"}}}\n}\n',
+    "config.json": '{"allowProviders":["nvidia"],"loops":{"enabled":false},"myFutureSetting":42}\n',
+    "pins.json": '{"pin":["nvidia/my-free"],"ban":[],"alias":{"mine":"nvidia/my-free"}}\n',
+    "providers.env": 'MY_PROVIDER_KEY=do-not-copy-or-print\n',
+    "ranker.env": 'ARTIFICIAL_ANALYSIS_API_KEY=do-not-copy-or-print\n',
+    "ranking.json": '{"generatedAt":"local","models":[{"id":"nvidia/my-free"}]}\n',
+    "state.json": '{"cooldowns":{},"sessions":{"mine":{"model":"nvidia/my-free","at":1}}}\n',
+    "nixbench-ranking.json": '{"schemaVersion":1,"catalog":{"retrievedAt":"local"}}\n',
+  }
+  for (const [name, text] of Object.entries(existing)) fs.writeFileSync(path.join(dir, name), text)
+  const upgraded = install(root, dir)
+  assert.equal(upgraded.status, 0, upgraded.stderr)
+  for (const [name, text] of Object.entries(existing)) assert.equal(read(dir, name), text, `${name} was preserved`)
+  assert.ok(!upgraded.stdout.includes("do-not-copy-or-print"), "no credential reached the installer output")
 })
 
 test("uninstall removes the plugin file and only an empty plugin directory", (t) => {

@@ -18,6 +18,7 @@ import {
   canTake,
   largestWindow,
   localTitle,
+  localSummary,
 } from "../src/tokens.mts"
 import {
   mergeConfig,
@@ -213,4 +214,18 @@ test("a session's own first words make a title, and nothing else is kept", () =>
   // An empty session has no title, and opencode is left to ask.
   assert.equal(localTitle([]), undefined)
   assert.equal(localTitle([{ role: "user", content: [] }]), undefined, "a message with no text")
+})
+
+// A compaction summary built without a model: the user's words and the last answer, in memory.
+test("a local compaction keeps the task and the last answer, and nothing else", () => {
+  const messages = [
+    { role: "user", content: [{ type: "text", text: "  Fix the\n payment module. " }] },
+    { role: "assistant", content: [{ type: "text", text: "the first attempt" }] },
+    { role: "user", content: [{ type: "text", text: "it still fails" }] },
+    { role: "assistant", content: [{ type: "text", text: "  the concurrency boundary  " }] },
+  ]
+  assert.equal(localSummary(messages), "user: Fix the payment module.\nuser: it still fails\nassistant: the concurrency boundary")
+  const long = localSummary([{ role: "user", content: [{ type: "text", text: "x".repeat(5000) }] }])
+  assert.ok(long.length <= 2000 && long.endsWith("…"), `cut to ${long.length}`)
+  assert.equal(localSummary([]), "Conversation compacted locally; earlier content omitted.")
 })
