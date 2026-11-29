@@ -54,5 +54,13 @@
     }
   },
   "projects": {},
-  "allCooling": "fail"
+  "allCooling": "fail",
+  "loops": {
+    "enabled": false,
+    "minRepeats": 5,
+    "windowMs": 300000,
+    "action": "model",
+    "cooldownMs": 600000,
+    "maxPerSession": 3
+  }
 }

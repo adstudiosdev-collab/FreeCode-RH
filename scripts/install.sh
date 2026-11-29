@@ -65,7 +65,7 @@ dir=$(cd "$dir" && pwd)
 mkdir -p "$dir/plugin"
 cp "$repo/src/plugin/index.ts" "$dir/plugin/index.ts"
 cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$repo/src/tokens.mts" "$repo/src/agents.mts" \
-   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$repo/src/autonomy.mts" "$dir/"
+   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$repo/src/autonomy.mts" "$repo/src/loops.mts" "$dir/"
 rm -f "$dir/plugin.ts" "$dir/plugin.js" "$dir/lib.mjs" "$dir/rank.mjs"
 sed "s|@FREE_ROUTER_DIR@|$dir|" "$repo/bin/opencode-free" >"$dir/opencode-free"
 chmod 755 "$dir/opencode-free"

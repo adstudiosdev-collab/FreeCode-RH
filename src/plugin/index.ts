@@ -16,6 +16,8 @@ import { assignAgents, agentOptions, agentId, isSubagent, hasModel, roleOf } fro
 import type { AgentLike } from "../agents.mts"
 import { mayStart, pruneInflight } from "../autonomy.mts"
 import type { Inflight } from "../autonomy.mts"
+import { digest, findLoop, loopNotice, mayIntervene, observe, withResult } from "../loops.mts"
+import type { LoopCall, LoopFinding } from "../loops.mts"
 
 type RouteMode = "general" | "nixbench" | "quality" | "efficient" | "adaptive"
 
@@ -85,6 +87,8 @@ export interface RouterContext {
     context(input: { sessionID: string }): Promise<readonly unknown[]>
     // OpenCode's own compaction: the session is summarized at the next step boundary.
     compact(input: { sessionID: string }): Promise<unknown>
+    // A message of the router's own, which opencode delivers to the session as it would a user's.
+    synthetic?(input: { sessionID: string; text: string }): Promise<unknown>
     // Real usage per model over a time range, when opencode keeps it.
     stats?(input: { from?: { from?: number; to?: number } | undefined }): Promise<{ models?: readonly unknown[] }>
     hook: {
@@ -494,7 +498,15 @@ function createSessions(ctx: RouterContext, chooser: Chooser, candidates: (mode?
     if (metaPick(current) !== id || routeMode(current) !== mode) await ctx.session.update({ sessionID: sid, metadata: { ...current.metadata, freeRouter } })
   }
 
-  return { stickyOf, info, effectiveModel, onPick, childOnPool, switchTo, routeMode }
+  // A notice to the session itself: opencode's own synthetic message. Optional in the context, so
+  // an install without it simply cannot be told anything.
+  async function synthetic(sid: string, text: string) {
+    if (!ctx.session.synthetic) return false
+    await ctx.session.synthetic({ sessionID: sid, text })
+    return true
+  }
+
+  return { stickyOf, info, effectiveModel, onPick, childOnPool, switchTo, routeMode, synthetic }
 }
 
 type Sessions = ReturnType<typeof createSessions>
@@ -816,6 +828,92 @@ function createTiming() {
   }
 }
 
+// Loop detection, wired to opencode's own tool events. It keeps, per session, hashes of the
+// arguments of each tool call and of the answer it got — never the arguments or the answer — and
+// speaks up when the same pair repeats without the answer ever changing.
+//
+// What it does about it is deliberately small: it logs what it saw, it may tell the model once per
+// cooldown, and it may change the model once per cooldown, so a session stuck in a rut gets a fresh
+// look at the same context instead of the same answer again. It never re-runs anything itself and
+// never touches a permission; after a session has spent its budget it stays quiet for good, so the
+// recovery cannot become a loop of its own.
+function createLoopWatch(cfg: Config, sessions: Sessions, chooser: Chooser) {
+  // The finished calls of each session, bounded by the window.
+  const calls = new Map<string, LoopCall[]>()
+  // When this session was last intervened on, and how many times.
+  const lastAt = new Map<string, number>()
+  const used = new Map<string, number>()
+
+  // A tool call was made: remember what was asked.
+  const called = (sid: string, callID: string, input: unknown) => {
+    if (!sid || !callID) return
+    const list = calls.get(sid) ?? []
+    calls.set(sid, observe(list, { sessionID: sid, callID, args: digest(input), at: Date.now() }, Date.now(), cfg.loops.windowMs))
+  }
+
+  // It answered: remember what came back, then see whether this session is repeating itself.
+  const answered = (sid: string, callID: string, result: unknown) => {
+    if (!sid || !callID) return
+    calls.set(sid, withResult(calls.get(sid) ?? [], callID, digest(result)))
+    check(sid)
+  }
+
+  const forget = (sid: string) => {
+    calls.delete(sid)
+    lastAt.delete(sid)
+    used.delete(sid)
+  }
+
+  // Only the cheap, local work happens here; anything that talks to opencode waits for the turn to
+  // settle, so an event handler never blocks on the model.
+  function check(sid: string) {
+    const finding = findLoop(calls.get(sid) ?? [], cfg.loops, sid)
+    if (!finding) return
+    const spent = used.get(sid) ?? 0
+    if (!mayIntervene(finding, lastAt.get(sid) ?? 0, spent, cfg.loops)) return
+    used.set(sid, spent + 1)
+    lastAt.set(sid, Date.now())
+    const seconds = Math.round((finding.lastAt - finding.firstAt) / 1000)
+    log(`loop ${sid}: ${finding.repeats} identical calls in ${seconds}s (args ${finding.args}); action ${cfg.loops.action}, intervention ${spent + 1}/${cfg.loops.maxPerSession}`)
+    void act(sid, finding).catch((e) => log(`WARN loop intervention failed for ${sid}: ${errorText(e).slice(0, 160)}`))
+  }
+
+  async function act(sid: string, finding: LoopFinding) {
+    if (cfg.loops.action === "log") return
+    if (cfg.loops.action === "warn" || cfg.loops.action === "model") {
+      // Tell the model, once per cooldown: what it is doing is not working.
+      try {
+        await sessions.synthetic(sid, loopNotice(finding))
+      } catch (e) {
+        log(`WARN the loop notice could not be sent to ${sid}: ${errorText(e).slice(0, 160)}`)
+      }
+    }
+    if (cfg.loops.action !== "model") return
+    // A fresh model on the same context often breaks the rut — but only on a session the router is
+    // allowed to move. The same guard the prompt hook uses: a session on a model of the user's own
+    // is not the router's, and a repetition is never a reason to take it over.
+    const info = await sessions.info(sid).catch(() => undefined)
+    if (!info) return
+    const current = await sessions.effectiveModel(info)
+    if (!current) return
+    if (!isFreeAuto(current) && !(await sessions.onPick(sid, current, info))) {
+      log(`loop ${sid}: ${current} is not the router's to move`)
+      return
+    }
+    const mode = isFreeAuto(current) ? virtualMode(current) : sessions.routeMode(info)
+    // The current model is excluded: the point of the move is a different one, and the router's
+    // own stickiness would otherwise hand back the model that is stuck.
+    const choice = await chooser.choose(sid, [current], mode, "medium", 0)
+    if (!choice.id || choice.id === current) return
+    // A turn in flight is not interrupted: the switch happens where the router already switches
+    // models, and the next step picks it up.
+    await sessions.switchTo(sid, choice.id, info, mode)
+    log(`loop ${sid}: model changed to ${choice.id} for a fresh look at the same context`)
+  }
+
+  return { called, answered, forget }
+}
+
 function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: Sessions, sizes: Sizes, record: (id: string, accepted?: number, rejected?: number) => void) {
   const failover = createFailover(cfg, chooser, sessions)
 
@@ -1043,6 +1141,8 @@ const plugin = {
     const turns = createTurnBook()
     const sessions = createSessions(ctx, chooser, candidates)
     const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, sessions, sizes, record)
+    // Off unless config.loops.enabled; it reads the tool events and keeps hashes only.
+    const loops = createLoopWatch(cfg, sessions, chooser)
     const subagents = createSubagents(ctx, cfg, candidates)
     const timers = new Array<ReturnType<typeof setInterval>>()
 
@@ -1138,6 +1238,8 @@ const plugin = {
               turns.drop(sid)
               sizes.forget(sid)
               timing.forget(sid)
+              // A gone session's record of itself goes with it: nothing of it outlives it.
+              loops.forget(sid)
               // A gone session is nobody's child anymore, and nobody's parent.
               childRuns.delete(sid)
               for (const [child, run] of [...childRuns]) if (run.parentID === sid) childRuns.delete(child)
@@ -1194,6 +1296,18 @@ const plugin = {
             // A step that never finished streaming still cost the model its time: it is settled
             // here rather than left to be counted against whatever comes next.
             else if (ev.type === "session.step.failed") timing.settleOpen(sid)
+            // What a session asked a tool for, and what came back: the two halves of one call,
+            // hashed. Neither half is kept.
+            else if (ev.type === "session.tool.called") {
+              const d = asObject(ev.data)
+              const callID = optString(d.id)
+              if (callID !== undefined) loops.called(sid, callID, d.input)
+            }
+            else if (ev.type === "session.tool.success") {
+              const d = asObject(ev.data)
+              const callID = optString(d.id)
+              if (callID !== undefined) loops.answered(sid, callID, d.content)
+            }
           } catch (e) {
             // Never the event itself: it can carry prompts and provider errors.
             log(`event ${ev.type} failed: ${errorText(e).slice(0, 200)}`)

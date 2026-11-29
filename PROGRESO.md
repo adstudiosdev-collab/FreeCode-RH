@@ -100,6 +100,36 @@ tomados de la documentación).
 | V11 | ¿Qué eventos llevan argumentos y resultado de una herramienta? | `session.tool.called` (`input`) y `session.tool.success` (`content`), ambos con `sessionID` | verificado con una llamada real a la herramienta `shell` |
 | V12 | ¿La medición corregida funciona de extremo a extremo? | **SÍ** | `scripts/e2e-timing.sh`: `ok inference 878ms covers the whole 782ms generation, not just the headers` |
 | V13 | ¿Qué causó el bucle de ~44 llamadas repetidas de la sesión anterior? | **el modelo**, no el router ni las herramientas | la sesión `ses_ddb61b491ffe3P0IJzQ924bCLw` tiene 29 llamadas idénticas (`grep -c PROBE …`) con resultado idéntico (`"0\n"`) en 40 s, más 31 de `cat …; git status …` y 27 de `grep -E '^## \|'`. **Nunca se compactó** (`time_compacting` vacío), el modelo no cambió ni una vez (todas las respuestas de `nvidia/stepfun-ai/step-5-preview`) y no hubo ningún error: cada resultado se entregó correctamente al modelo |
+| V14 | ¿La detección de bucles funciona dentro de opencode? | **SÍ** | ejecución real con un proveedor local que pide la misma herramienta 7 veces: `loop ses_…: 4 identical calls in 1s (args 7dbee61833685b61); action warn, intervention 1/3` y el mensaje sintético llega a la sesión (`seq 48 synthetic "SYSTEM NOTICE (router): the same tool call has run 4 times…"`), el turno continúa y acaba bien |
+
+### 3.4 Respuesta al bucle de la sesión anterior
+
+Diagnóstico (V13): fue el **modelo**, no OpenCode, ni las herramientas, ni la compactación, ni el router.
+La sesión nunca se compactó, el modelo no cambió ni una vez y cada resultado de herramienta se entregó
+correctamente: el modelo perdió la pista de lo que ya había hecho con un contexto que llegó a 137 000
+tokens en caché. Herramientas, router y compactación quedan descartados con datos, no con suposiciones.
+
+Implementado: `src/loops.mts` (decisiones puras) + detección en el plugin sobre
+`session.tool.called` / `session.tool.success`:
+
+- **Sólo hashes.** De cada llamada se guarda un digest local de los argumentos y otro del resultado.
+  Nunca el comando, nunca la respuesta, nunca una ruta: el detector responde «¿es lo mismo que
+  antes?», nunca «¿qué decía?».
+- **Distinguir sondeo legítimo de repetición estéril.** Un bucle es el **mismo par
+  (argumentos, resultado)** repetido `loops.minRepeats` veces dentro de `loops.windowMs`. Un comando
+  cuyo resultado *cambia* es una sesión trabajando (`git status` después de cada paso), y se cuenta
+  aunque haya otras llamadas en medio (el caso A-B-A-B).
+- **Avisar al modelo.** Con `loops.action: "warn"` (o `"model"`), un `session.synthetic` explica por
+  números lo que pasa y pide otra estrategia. Verificado en V14.
+- **Cambiar de modelo si persiste.** Con `loops.action: "model"`, se cambia a **otro** modelo (el
+  actual se excluye al elegir, porque la adherencia del router devolvería el mismo) y sólo en una
+  sesión que el router pueda mover: una sesión en un modelo elegido por el usuario **no** se toca.
+- **Sin ciclos de recuperación infinitos.** `loops.cooldownMs` (10 min) de silencio tras cada
+  intervención y `loops.maxPerSession` (3) de presupuesto: agotado, el router se calla para siempre en
+  esa sesión.
+- **Conserva el progreso.** El router no interrumpe el turno, no reejecuta nada y no toca ningún
+  permiso: sólo observa, avisa y, como mucho, cambia el modelo en el siguiente paso.
+- **Desactivado por defecto** (`loops.enabled: false`): nadie es vigilado si no lo pide.
 
 ### 3.3 Consecuencias para el diseño
 

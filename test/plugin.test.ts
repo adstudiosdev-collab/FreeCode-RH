@@ -101,6 +101,8 @@ interface FakeOptions {
   // The messages of a session: what opencode would send for it.
   context?: (sessionID: string) => unknown[]
   compact?: (sessionID: string) => Promise<void>
+  // A message of the router's own, delivered to the session as opencode would deliver it.
+  synthetic?: (input: { sessionID: string; text: string }) => Promise<unknown>
   // The agents of this install, and the models the router gives them.
   agents?: unknown[] | Error
   // Where this router runs, and which project that is.
@@ -137,9 +139,9 @@ function agentDomain(agents: unknown[] | Error, applied: Array<{ id: string; mod
   }
 }
 
-function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact, agents, location }: FakeOptions = {}) {
+function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_AUTO), switchModel, update, deleted = [], subscribe, context, compact, synthetic, agents, location }: FakeOptions = {}) {
   const state = new Map(Object.entries(sessions).map(([sid, s]) => [sid, structuredClone(s)]))
-  const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>(), compactions: new Array<string>(), agents: new Array<{ id: string; model: unknown }>() }
+  const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>(), compactions: new Array<string>(), agents: new Array<{ id: string; model: unknown }>(), synthetic: new Array<{ sessionID: string; text: string }>() }
   const hooks: {
   prompt?: (e: SessionPrompt) => Promise<void> | void
   retry?: (e: SessionRetry) => Promise<void> | void
@@ -182,6 +184,10 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
         await compact?.(sessionID)
         calls.compactions.push(sessionID)
       },
+      ...(synthetic === undefined ? {} : { synthetic: async (input: { sessionID: string; text: string }) => {
+        await synthetic(input)
+        calls.synthetic.push(input)
+      } }),
       hook: ((name: "prompt" | "retry" | "context", callback: never) => {
         hooks[name] = callback
         return Promise.resolve({ dispose: async () => void disposed.push(name) })
@@ -1069,6 +1075,163 @@ test("the assignment is off when the config says so", async () => {
   await settle()
   assert.deepEqual(p.calls.agents, [], "no agent is touched")
   assert.doesNotMatch(logText(), /subagents:/)
+})
+
+// The loop detector reads the tool events and keeps hashes only. Nothing is ever said unless the
+// config turns it on, and it never touches a permission or re-runs anything itself.
+
+// One tool call, as opencode reports it on the event stream.
+const toolCalled = (p: Awaited<ReturnType<typeof start>>, sid: string, id: string, input: unknown) =>
+  p.feed.push({ type: "session.tool.called", data: { sessionID: sid, id, input } })
+const toolDone = (p: Awaited<ReturnType<typeof start>>, sid: string, id: string, content: unknown) =>
+  p.feed.push({ type: "session.tool.success", data: { sessionID: sid, id, content } })
+
+test("repetition is nobody's business unless the config asks for it", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  for (let i = 0; i < 8; i++) {
+    toolCalled(p, "s1", `c${i}`, { command: "git status" })
+    await settle()
+    toolDone(p, "s1", `c${i}`, [{ type: "text", text: "nothing to commit\n" }])
+    await settle()
+  }
+  assert.doesNotMatch(logText(), /loop s1/, "the default watches nothing")
+  assert.deepEqual(p.calls.switches.length, 1, "and moves nothing")
+})
+
+test("the same call answered the same way is logged with counts and no content", async () => {
+  writeJSON("config.json", { loops: { enabled: true, action: "log", minRepeats: 5 } })
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  for (let i = 0; i < 6; i++) {
+    toolCalled(p, "s1", `c${i}`, { command: "grep -c PROBE out.txt" })
+    await settle()
+    toolDone(p, "s1", `c${i}`, [{ type: "text", text: "0\n" }])
+    await settle()
+  }
+  assert.match(logText(), /loop s1: 5 identical calls in 0s \(args [0-9a-f]+\); action log, intervention 1\//,
+    "it speaks at the configured count, not one call later")
+  // No content of the call or its answer is ever written down.
+  assert.doesNotMatch(logText(), /PROBE|out\.txt/, "not the arguments")
+  assert.doesNotMatch(logText(), /"0\\n"/, "not the answer")
+  // "log" means log: no model is moved on a repetition alone.
+  assert.equal(p.calls.switches.length, 1, "the only switch is the pick itself")
+})
+
+test("an answer that keeps changing is a session working, not a loop", async () => {
+  writeJSON("config.json", { loops: { enabled: true, action: "log", minRepeats: 5 } })
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  for (let i = 0; i < 6; i++) {
+    toolCalled(p, "s1", `c${i}`, { command: "git status" })
+    await settle()
+    toolDone(p, "s1", `c${i}`, [{ type: "text", text: `change ${i}\n` }])
+    await settle()
+  }
+  assert.doesNotMatch(logText(), /loop s1/, "each answer differed, so there was no rut")
+})
+
+test("the model can be told, once per cooldown, and never re-runs anything itself", async () => {
+  const sent = new Array<{ sessionID: string; text: string }>()
+  // A minute of quiet after a notice: five repetitions in a row must not produce five notices.
+  writeJSON("config.json", { loops: { enabled: true, action: "warn", minRepeats: 3, cooldownMs: 60_000 } })
+  const p = await start({
+    sessions: { s1: {} },
+    // The notice goes through opencode's own synthetic message.
+    synthetic: async (input: { sessionID: string; text: string }) => { sent.push(input) },
+  })
+  await p.prompt("s1")
+  for (let i = 0; i < 4; i++) {
+    toolCalled(p, "s1", `c${i}`, { command: "cat NOTAS.md; git status" })
+    await settle()
+    toolDone(p, "s1", `c${i}`, [{ type: "text", text: "## notes\n" }])
+    await settle()
+  }
+  assert.equal(sent.length, 1, "one notice, not one per repetition")
+  assert.match(sent[0]?.text ?? "", /the same tool call has run 3 times/, "the count it spoke at")
+  assert.match(sent[0]?.text ?? "", /Do not run it again/)
+  assert.ok(!(sent[0]?.text ?? "").includes("NOTAS"), "the notice carries no content of the work")
+  // A turn in flight is not interrupted, and nothing is re-run: the pick stays where it was.
+  assert.equal(p.calls.switches.length, 1, "no extra model switch")
+})
+
+test("the recovery stops when the session has spent its budget", async () => {
+  const sent = new Array<string>()
+  writeJSON("config.json", { loops: { enabled: true, action: "warn", minRepeats: 3, cooldownMs: 0, maxPerSession: 2 } })
+  const p = await start({ sessions: { s1: {} }, synthetic: async (input: { sessionID: string; text: string }) => { sent.push(input.text) } })
+  await p.prompt("s1")
+  // Two rounds of five identical calls: the budget is two notices for the session, whatever happens.
+  for (let round = 0; round < 2; round++) {
+    for (let i = 0; i < 5; i++) {
+      toolCalled(p, "s1", `r${round}c${i}`, { command: "git status" })
+      await settle()
+      toolDone(p, "s1", `r${round}c${i}`, [{ type: "text", text: "clean\n" }])
+      await settle()
+    }
+  }
+  assert.equal(sent.length, 2, `the session was told twice, then left alone (was ${sent.length})`)
+  assert.match(logText(), /intervention 2\/2/)
+})
+
+test("a deleted session's record of itself goes with it", async () => {
+  writeJSON("config.json", { loops: { enabled: true, action: "log", minRepeats: 5 } })
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  for (let i = 0; i < 5; i++) {
+    toolCalled(p, "s1", `c${i}`, { command: "git status" })
+    await settle()
+    toolDone(p, "s1", `c${i}`, [{ type: "text", text: "clean\n" }])
+    await settle()
+  }
+  assert.equal(count(logText(), "loop s1"), 1, "the repetition was noticed")
+  // The session is gone: nothing of it outlives it, so a fresh one starts from zero and the same
+  // two calls that would have been six are only two.
+  await p.emit("session.deleted", "s1")
+  for (let i = 0; i < 2; i++) {
+    toolCalled(p, "s1", `d${i}`, { command: "git status" })
+    await settle()
+    toolDone(p, "s1", `d${i}`, [{ type: "text", text: "clean\n" }])
+    await settle()
+  }
+  assert.equal(count(logText(), "loop s1"), 1, "the record was forgotten with the session")
+})
+
+test("a loop on a session the router cannot move leaves it alone", async () => {
+  writeJSON("config.json", { loops: { enabled: true, action: "model", minRepeats: 3, cooldownMs: 0 } })
+  // A session on a model of the user's own: not the router's to move.
+  const p = await start({ sessions: { s1: { model: ref("openai/gpt") } } })
+  await p.prompt("s1")
+  assert.equal(p.calls.switches.length, 0, "the user's model was left alone from the start")
+  for (let i = 0; i < 5; i++) {
+    toolCalled(p, "s1", `c${i}`, { command: "git status" })
+    await settle()
+    toolDone(p, "s1", `c${i}`, [{ type: "text", text: "clean\n" }])
+    await settle()
+  }
+  // What it saw is logged, but the session is not taken over.
+  assert.match(logText(), /loop s1: 3 identical calls/)
+  assert.match(logText(), /openai\/gpt is not the router's to move/)
+  assert.equal(p.calls.switches.length, 0, "no switch: a repetition is not a reason to take a session over")
+  assert.equal(p.calls.synthetic.length, 0, "and the notice is not sent either: there is nothing to recover to")
+})
+
+test("a loop on a session the router owns can move it to a fresh model", async () => {
+  // One move per minute: five repetitions must not churn the session's model five times.
+  writeJSON("config.json", { loops: { enabled: true, action: "model", minRepeats: 3, cooldownMs: 60_000 } })
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  assert.equal(p.calls.switches.length, 1, "the pick itself")
+  for (let i = 0; i < 5; i++) {
+    toolCalled(p, "s1", `c${i}`, { command: "git status" })
+    await settle()
+    toolDone(p, "s1", `c${i}`, [{ type: "text", text: "clean\n" }])
+    await settle()
+  }
+  // The recovery happens once and through the router's own switch path.
+  assert.equal(p.calls.switches.length, 2, "one extra switch, for a fresh look at the same context")
+  assert.match(logText(), /loop s1: 3 identical calls/)
+  assert.match(logText(), /model changed to opencode\/[abc]-free/)
+  assert.match(logText(), /intervention 1\/3/, "the budget it spent")
 })
 
 // ---------- what the router records ----------

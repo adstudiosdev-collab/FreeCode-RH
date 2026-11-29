@@ -1,7 +1,11 @@
-// Pure helpers shared by rank.mts (node) and plugin/index.ts (opencode/bun). No dependencies.
+// Pure helpers shared by rank.mts (node) and plugin/index.ts (opencode/bun). No dependencies
+// beyond node's own, and the one internal module the config defaults come from.
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { DEFAULT_LOOPS } from "./loops.mts"
+import type { LoopConfig } from "./loops.mts"
+export type { LoopConfig } from "./loops.mts"
 
 // The install directory is wherever these files live (install.sh copies them there);
 // FREE_ROUTER_DIR overrides it, e.g. for an isolated test copy.
@@ -209,6 +213,8 @@ export interface Config {
   projects: Record<string, ProjectPolicy>
   // What to do when every eligible model is cooling down: fail, or wait for the first.
   allCooling: "fail" | "wait"
+  // Noticing a session that keeps asking for the same thing and getting the same answer.
+  loops: LoopConfig
 }
 
 // User config overrides defaults key by key; the nested maps merge one level deep. A value of the
@@ -236,6 +242,7 @@ export function mergeConfig(user: unknown): Config {
     agents: mergeAgents(asObject(u.agents), d.agents),
     projects: entries(u.projects, (x) => mergeProject(asObject(x))),
     allCooling: u.allCooling === "wait" ? "wait" : u.allCooling === "fail" ? "fail" : d.allCooling,
+    loops: mergeLoops(asObject(u.loops), d.loops),
   }
 }
 
@@ -259,6 +266,16 @@ const mergeProject = (u: JsonObject): ProjectPolicy => ({
   ...(isArray(u.excludeProviders) ? { excludeProviders: stringList(u.excludeProviders) } : {}),
   ...(isArray(u.allowProviders) ? { allowProviders: stringList(u.allowProviders) } : {}),
   ...(optNumber(u.minContext) === undefined ? {} : { minContext: optNumber(u.minContext) }),
+})
+
+// Loop detection merges key by key; a wrong value keeps the default.
+const mergeLoops = (u: JsonObject, d: LoopConfig): LoopConfig => ({
+  enabled: optBoolean(u.enabled) ?? d.enabled,
+  minRepeats: optNumber(u.minRepeats) ?? d.minRepeats,
+  windowMs: optNumber(u.windowMs) ?? d.windowMs,
+  action: u.action === "log" || u.action === "warn" || u.action === "model" ? u.action : d.action,
+  cooldownMs: optNumber(u.cooldownMs) ?? d.cooldownMs,
+  maxPerSession: optNumber(u.maxPerSession) ?? d.maxPerSession,
 })
 
 export function loadConfig(dir = DIR) {
@@ -331,6 +348,9 @@ export const DEFAULT_CONFIG: Config = {
   // Every model cooling down means the request fails; it is never sent to a model that is
   // known to be out of quota.
   allCooling: "fail",
+  // Off by default: nobody's session is watched for repetition unless they turn it on. See the
+  // module: only hashes of a call's arguments and result are ever kept.
+  loops: DEFAULT_LOOPS,
 }
 
 // ---------- merge-on-write state ----------
