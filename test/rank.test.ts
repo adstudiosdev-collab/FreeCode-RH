@@ -123,6 +123,23 @@ test("refresh ranks eligible models from every source, then serves from cache", 
   assert.ok(asObject(rankedModels(dir).find(m => m.id === "opencode/big-free")?.sources).arena_agent)
 })
 
+// The attribution says what the scores were actually built from: without the key there are no
+// Artificial Analysis rows, so the ranking does not credit a source the run never reached.
+test("the attribution credits only the sources the run reached", (t) => {
+  const dir = setup(t)
+  // No ranker.env: no key, so only the LMArena boards can say anything.
+  const noKey = run(dir, ["--quiet"], { models: modelList(model("opencode", "big-free")) })
+  assert.equal(noKey.status, 0, noKey.stderr)
+  assert.match(String(readRanking(dir).attribution), /^Scores use LMArena \(lmarena-ai\/leaderboard-dataset\) only: Artificial Analysis needs ARTIFICIAL_ANALYSIS_API_KEY\.$/, "no key: LMArena only")
+  assert.ok(rankedModels(dir).every((m) => !Object.keys(asObject(m.sources)).some((s) => s.startsWith("aa_"))), "and no Artificial Analysis board is credited to a model")
+
+  // With the key, the boards are there and the attribution names both.
+  fs.writeFileSync(path.join(dir, "ranker.env"), 'ARTIFICIAL_ANALYSIS_API_KEY="k"\n')
+  const withKey = run(dir, ["--quiet"], { models: modelList(model("opencode", "big-free")), env: { ARTIFICIAL_ANALYSIS_API_KEY: "k" } })
+  assert.equal(withKey.status, 0, withKey.stderr)
+  assert.match(String(readRanking(dir).attribution), /^Scores use LMArena \(lmarena-ai\/leaderboard-dataset\) and Artificial Analysis \(artificialanalysis\.ai\)\.$/, "with the key: both")
+})
+
 test("refresh without an AA key or eligible models still writes a ranking and frees the lock", (t) => {
   const dir = setup(t)
   const lock = path.join(dir, "rank.lock")

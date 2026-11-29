@@ -214,9 +214,16 @@ async function refresh() {
   boards.aa_intelligence = percentiles(aaRows("artificial_analysis_intelligence_index"))
   const stealth = await cached("openrouter_stealth", 3 * 3600e3, openrouterStealth, stringList, warnings)
 
+  // What the scores were actually built from, so the ranking does not credit a source the run never
+  // reached: without the key there are no Artificial Analysis rows and the boards stay empty.
+  const used = Object.entries(boards).filter(([, rows]) => rows.length > 0).map(([src]) => src)
+  const attribution = used.some((src) => src.startsWith("aa_"))
+    ? "Scores use LMArena (lmarena-ai/leaderboard-dataset) and Artificial Analysis (artificialanalysis.ai)."
+    : "Scores use LMArena (lmarena-ai/leaderboard-dataset) only: Artificial Analysis needs ARTIFICIAL_ANALYSIS_API_KEY."
+
   const ranking: Ranking = {
     generatedAt: new Date().toISOString(),
-    attribution: "Scores use LMArena (lmarena-ai/leaderboard-dataset) and Artificial Analysis (artificialanalysis.ai).",
+    attribution,
     candidatesSeen: raw.length,
     warnings,
     models: score(cands, boards, stealth, cfg, pins),
