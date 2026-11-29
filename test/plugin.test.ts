@@ -1438,6 +1438,92 @@ test("overhead is recorded apart from the model's time and the tools'", async ()
   assert.ok((event.toolMs ?? 0) > 0, "and so is the tools'")
 })
 
+// The wait opencode imposes before a retry is the provider's, not the model's and not a tool's. It
+// is measured as the time it actually takes — from the retry until the request goes out again — so
+// a turn stays the sum of its parts, whatever number the provider declares.
+test("a retry's wait is the router's overhead, not the model's time", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  // The provider refuses and opencode says it will wait. The declared delay is not what is
+  // measured: the wait is, from here until the request actually goes out.
+  await p.retry("s1", { delay: 400 })
+  await new Promise((r) => setTimeout(r, 120))
+  const primary = exchange("s1")
+  await p.hooks["http.request"]?.(primary)
+  await new Promise((r) => setTimeout(r, 40))
+  await p.hooks["http.response"]?.(primary)
+  await p.emit("session.execution.succeeded", "s1")
+
+  const event = perfEvents().find((e) => e.model === "opencode/a-free")
+  assert.ok(event)
+  assert.ok((event.overheadMs ?? 0) >= 100, `the wait is overhead (was ${event.overheadMs})`)
+  assert.ok((event.overheadMs ?? 0) < 400, "and it is what the wait took, not what was declared")
+  assert.ok((event.inferenceMs ?? 0) < 100, "the model's own time is the generation only")
+  // The turn is the sum of its parts: a turn never owes more than its parts add up to.
+  assert.ok((event.durationMs ?? 0) >= ((event.inferenceMs ?? 0) + (event.overheadMs ?? 0)), "the turn holds both")
+})
+
+// A turn that ends while a retry is still waiting records no wait for it: the next turn starts its
+// own clock, so a pending retry never leaks into it.
+test("a retry that never gets its request is not carried into the next turn", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  await p.retry("s1", { delay: 900_000 })
+  // The request never goes out again: the turn is over with the failure, and a turn with no
+  // generation records no time at all rather than a zero that looks like a measurement.
+  await p.emit("session.execution.succeeded", "s1")
+  const [failure] = perfEvents()
+  assert.ok(failure, "the failed turn was recorded")
+  assert.equal(failure.outcome, "failure")
+  assert.equal(failure.inferenceMs, undefined, "no generation, no model time")
+  assert.equal(failure.overheadMs, undefined, "and no wait for a request that never came")
+
+  // A fresh turn, minutes later: nothing of the old wait is in it.
+  await p.emit("session.execution.started", "s1")
+  const again = exchange("s1")
+  await p.hooks["http.request"]?.(again)
+  await p.hooks["http.response"]?.(again)
+  await p.emit("session.execution.succeeded", "s1")
+  const last = perfEvents().at(-1)
+  assert.ok(last, "the new turn was recorded")
+  assert.equal(last.overheadMs, undefined, "the new turn owes nothing to the old wait")
+})
+
+// A subagent child session runs its own model. What the parent waited for it inside its own turn
+// is neither the parent's model time nor its tools': it is overhead, and only that overlap.
+test("what a parent waits for a subagent child is the router's overhead", async () => {
+  const p = await start({ sessions: { s1: {}, s2: { parentID: "s1" } } })
+  await p.prompt("s1")
+  await p.prompt("s2")
+  await p.emit("session.execution.started", "s1")
+  // The parent asks, and its answer starts streaming.
+  const parent = exchange("s1")
+  await p.hooks["http.request"]?.(parent)
+  await p.emit("session.step.streamed", "s1")
+  // The child runs for 120 ms while the parent's turn is still open.
+  await p.emit("session.execution.started", "s2")
+  const child = exchange("s2")
+  await p.hooks["http.request"]?.(child)
+  await p.hooks["http.response"]?.(child)
+  await p.emit("session.step.streamed", "s2")
+  await new Promise((r) => setTimeout(r, 120))
+  await p.emit("session.execution.succeeded", "s2")
+  await p.emit("session.execution.succeeded", "s1")
+
+  const events = perfEvents()
+  const parentEvent = events.find((e) => (e.overheadMs ?? 0) > 0)
+  assert.ok(parentEvent, "the parent's turn was recorded with the wait")
+  assert.ok((parentEvent.overheadMs ?? 0) >= 100, `the overlap is overhead (was ${parentEvent.overheadMs})`)
+  assert.ok((parentEvent.inferenceMs ?? 0) < 100, "the parent's own model time is not the child's")
+  // The child's own turn records its own model time and no wait for anything else: each session
+  // keeps its own clock, and neither carries the other's.
+  const childEvent = events.find((e) => e.overheadMs === undefined && (e.inferenceMs ?? 0) > 0)
+  assert.ok(childEvent, "the child's turn has no wait of its own")
+  assert.ok((childEvent.inferenceMs ?? 0) < 100, "and only its own generation")
+})
+
 // Nothing of the answer's content is ever written down: the body is never read at all, so a
 // response carrying a secret leaves no trace anywhere the router writes.
 test("the answer's body is never read, and nothing of it is recorded", async () => {

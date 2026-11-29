@@ -731,8 +731,20 @@ function createTiming() {
   const started = (e: SessionHttpRequest) => {
     if (!e.sessionID) return
     if (e.kind !== undefined && e.kind !== "primary") return
+    // A request that goes out after a retry waited for whatever opencode was waiting for: that
+    // wait is measured as the time it actually took, so a turn stays the sum of its parts. A
+    // declared delay is not elapsed time and can be longer than the whole turn.
+    const waited = retryWait.get(e.sessionID)
+    if (waited !== undefined) {
+      retryWait.delete(e.sessionID)
+      add(retries, e.sessionID, Date.now() - waited)
+    }
     inflight.set(e.request, { sid: e.sessionID, at: Date.now(), kind: e.kind, counted: false })
   }
+
+  // opencode is about to retry this session: the wait starts here, and ends when a request of that
+  // session actually goes out again.
+  const retryWait = new Map<string, number>()
 
   // The answer's headers arrived. That is NOT the end of it: the body is still being generated, and
   // reading it would break opencode, so the record simply moves to "waiting for the step to say
@@ -749,29 +761,30 @@ function createTiming() {
     streaming.set(began.sid, [...(streaming.get(began.sid) ?? []), began])
   }
 
-  // The step's generation is over: everything it had in flight is complete now. This is the signal
-  // that replaces reading the body, and it arrives before any tool runs, so tool time is never
-  // counted as the model's.
-  const streamed = (sid: string, now = Date.now()) => {
+  // Everything a session had in flight is complete at `now`: the requests whose headers never came,
+  // and the ones whose generation never announced itself. Both maps are cleared for the session, so
+  // nothing can be counted twice and nothing can leak into the next turn.
+  const settleAll = (sid: string, now = Date.now()) => {
+    for (const [req, rec] of [...inflight]) {
+      if (rec.sid !== sid) continue
+      count(rec, now)
+      inflight.delete(req)
+    }
     const open = streaming.get(sid)
-    if (!open) return
-    for (const rec of open) count(rec, now)
-    streaming.delete(sid)
-  }
-
-  // Settle the answers of a session whose generation never said it was done (a stream that broke, a
-  // step that failed): the turn is over, so the time the answer had cost by now is the model's own
-  // time it gets. Without this a turn could stay open and leak time into the next one.
-  const settleOpen = (sid: string, now = Date.now()) => {
-    const open = inflight.size ? [...inflight.values()].filter((r) => r.sid === sid) : []
-    for (const rec of open) count(rec, now)
-    for (const [req, rec] of [...inflight]) if (rec.sid === sid) inflight.delete(req)
-    const streamingOpen = streaming.get(sid)
-    if (streamingOpen) {
-      for (const rec of streamingOpen) count(rec, now)
+    if (open) {
+      for (const rec of open) count(rec, now)
       streaming.delete(sid)
     }
   }
+
+  // The step's generation is over: everything it had in flight is complete now. This is the signal
+  // that replaces reading the body, and it arrives before any tool runs, so tool time is never
+  // counted as the model's.
+  const streamed = (sid: string, now = Date.now()) => settleAll(sid, now)
+
+  // A session whose generation never said it was done (a stream that broke, a step that failed): the
+  // turn is over, so what the answer had cost by now is the model's own time it gets.
+  const settleOpen = (sid: string, now = Date.now()) => settleAll(sid, now)
 
   // The model's time so far, and the time its tools took, for the turn that is ending.
   //
@@ -804,6 +817,8 @@ function createTiming() {
       for (const rec of open) rec.counted = true
       streaming.delete(sid)
     }
+    // A wait that never got its request goes with it too: the next turn starts its own clock.
+    retryWait.delete(sid)
     for (const m of [waiting, retries, compacting, children]) m.delete(sid)
     total.delete(sid)
   }
@@ -819,8 +834,10 @@ function createTiming() {
     settleOpen,
     // Time the session spent waiting on something that is neither the model nor the tools.
     waited: (sid: string, ms: number) => add(waiting, sid, ms),
-    // The retry delay a provider imposed, spent while the router was deciding.
-    retried: (sid: string, ms: number) => add(retries, sid, ms),
+    // A retry opencode is waiting out on this session: measured when the request actually goes.
+    retryWait: (sid: string) => {
+      if (sid) retryWait.set(sid, Date.now())
+    },
     // The compaction the router asked for: one model request on the next step boundary.
     compacted: (sid: string, ms: number) => add(compacting, sid, ms),
     // The time a subagent child session ran while this (parent) session was idle.
@@ -1183,9 +1200,10 @@ const plugin = {
       await ctx.session.hook("prompt", (e) => guarded("prompt", e.sessionID, () => onPrompt(e))),
       await ctx.session.hook("retry", async (e) => {
         // The wait opencode imposes before this retry is the provider's, not the model's and not a
-        // tool's: it is recorded as the router's overhead, so a provider that answers only after
-        // its own wait is not later read as a slow model.
-        if (e.decision.retry) timing.retried(e.sessionID, e.decision.delay)
+        // tool's. It is measured as the time it actually takes — from here until the request goes
+        // out again — so a provider that answers only after its own wait is not read as a slow
+        // model, and a turn stays the sum of its parts.
+        if (e.decision.retry) timing.retryWait(e.sessionID)
         const t = turns.of(e.sessionID)
         const run = after(t.chain).then(() => guarded("retry", e.sessionID, () => onRetry(e)))
         t.chain = run

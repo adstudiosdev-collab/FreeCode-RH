@@ -75,8 +75,9 @@ Opencode del host: v2.4.2. Plugin SDK instalado para tipos: `@opencode/plugin` 2
 
 ## 3. Segunda etapa (autonomía, eficiencia y validación)
 
-Estado: `[~]` en curso. Hallazgos verificados experimentalmente antes de tocar código (nunca
-tomados de la documentación).
+Estado: `[~]` en curso. Prioridades 1 (bucle), 2 (autonomía/segundo plano) y 3 (estadísticas)
+**completadas y verificadas**. Prioridad 4 en curso. Hallazgos verificados experimentalmente antes
+de tocar código (nunca tomados de la documentación).
 
 ### 3.1 Verificado sobre opencode 2.4.2 real (sondeo de la sesión anterior)
 
