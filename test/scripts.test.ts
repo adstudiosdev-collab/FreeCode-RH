@@ -36,6 +36,33 @@ test("install refuses opencode 1.x and a version it cannot read", (t) => {
   }
 })
 
+test("the agent's guidance is installed and registered only when asked for", (t) => {
+  // Without the flag, nothing of it is written and free.jsonc is left exactly as it was.
+  const plain = setup(t)
+  assert.equal(install(plain.root, plain.dir).status, 0)
+  assert.equal(fs.existsSync(path.join(plain.dir, "agent-guidance.md")), false, "no guidance file")
+  assert.doesNotMatch(read(plain.dir, "free.jsonc"), /instructions/, "no instructions entry")
+
+  const { root, dir } = setup(t)
+  const r = install(root, dir, "--agent-guidance")
+  assert.equal(r.status, 0, r.stderr)
+  const guide = path.join(dir, "agent-guidance.md")
+  assert.ok(fs.existsSync(guide), "the guidance file is installed")
+  const text = fs.readFileSync(guide, "utf8")
+  // What it says must be what opencode 2.4.2 actually does, and it must not promise anything else.
+  assert.match(text, /background: true/, "the tool's own parameter")
+  assert.match(text, /120 000 ms by default/, "the real foreground timeout")
+  assert.match(text, /Never poll/, "the one thing opencode asks outright")
+  assert.match(text, /Never approve one on their behalf/, "permissions stay the user's")
+  // And it is registered, so every session reads it.
+  assert.match(read(dir, "free.jsonc"), new RegExp(`"instructions": \\["${guide.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\]`))
+
+  // Re-running keeps the file and the entry: no duplicate line is ever written.
+  assert.equal(install(root, dir, "--agent-guidance").status, 0)
+  assert.equal(read(dir, "free.jsonc").match(/instructions/g)?.length, 1, "one entry, not one per install")
+  assert.equal(read(dir, "free.jsonc").match(new RegExp(guide.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"))?.length, 1, "registered once")
+})
+
 test("a fresh install copies the plugin as a directory and every module it loads", (t) => {
   const { root, dir } = setup(t)
   const r = install(root, dir)

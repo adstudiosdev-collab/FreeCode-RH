@@ -148,6 +148,29 @@ Implementado: `src/loops.mts` (decisiones puras) + detección en el plugin sobre
   `session.synthetic` (V10) o cambiar de modelo, nunca aprobando permisos.
 - Punto de restauración local: tag `restore-20261128` (commit `cbfdad6`), sin credenciales.
 
+### 3.5 Autonomía y segundo plano (tarea 1)
+
+Verificado en el binario de opencode 2.4.2 y con ejecuciones reales:
+
+| Comprobación | Resultado |
+|---|---|
+| Parámetro nativo para trabajo largo | la herramienta `shell` acepta **`background: true`**: «Run the script in the background and return immediately with its job ID (useful for long-running work). You will be notified when it completes. DO NOT poll for completion.» |
+| Tiempo en primer plano | `timeout` (opcional), **120 000 ms por defecto**; al vencer el trabajo pasa a background y opencode inyecta el aviso de no esperar. `ctrl+b` (o `POST /api/session/:sessionID/background`) hace lo mismo a mano |
+| ¿Puede el plugin mover herramientas a background? | **NO** (V1, V3, V7). El router no lo intenta: no finge una capacidad que no tiene |
+| ¿Cómo llegan instrucciones permanentes al agente? | `free.jsonc` → **`"instructions": ["ruta.md"]`** (verificado: el fichero instalado aparece en las instrucciones de la sesión) y `AGENTS.md`/`CLAUDE.md` del proyecto y de `~/.config/opencode` |
+
+Implementado:
+
+- `templates/agent-guidance.md`: la guía que se le da al agente — usar `background: true` en builds,
+  pruebas, instalaciones y servidores; los 120 s reales; **no sondear** el trabajo en background;
+  seguir con otro trabajo independiente mientras corre; subagentes sólo para trabajo
+  independiente, nunca para esperar; no aprobar permisos en nombre del usuario.
+- `install.sh --agent-guidance`: instala esa guía y la registura en `free.jsonc` (opcional, sin
+  tocar nada más; reejecutar no duplica la entrada).
+- El router **nunca bloquea un hook**: su trabajo largo (refresco de ranking, asignación de
+  subagentes) corre en background con `autonomy.mts` (`mayStart`/`pruneInflight`: una sola tarea de
+  cada tipo en vuelo, sin duplicados), y el reloj de inferencia sólo lee eventos, nunca espera.
+
 ## 4. Decisiones técnicas
 
 | Decisión | Motivo |

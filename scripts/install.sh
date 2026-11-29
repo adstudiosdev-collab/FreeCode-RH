@@ -1,9 +1,11 @@
 #!/bin/sh
 # Install or upgrade opencode-free-router.
-#   ./scripts/install.sh [--bb] [--dir PATH] [--no-rank]
-#     --bb       also register a "Free (auto)" ACP agent in bb (provider acp-free)
-#     --dir      install directory (default: $XDG_CONFIG_HOME/opencode/free-router or ~/.config/opencode/free-router)
-#     --no-rank  skip the first ranking run
+#   ./scripts/install.sh [--bb] [--dir PATH] [--no-rank] [--agent-guidance]
+#     --bb              also register a "Free (auto)" ACP agent in bb (provider acp-free)
+#     --dir             install directory (default: $XDG_CONFIG_HOME/opencode/free-router or ~/.config/opencode/free-router)
+#     --no-rank         skip the first ranking run
+#     --agent-guidance  also install the agent's guidance file (background work, no polling) and
+#                       register it in free.jsonc's "instructions", so every session reads it
 # Re-running upgrades the code in place; your free.jsonc, config.json, pins.json, key files
 # and state are never overwritten.
 set -eu
@@ -12,11 +14,13 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 dir="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/free-router"
 bb=0
 rank=1
+guidance=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --bb) bb=1 ;;
     --no-rank) rank=0 ;;
+    --agent-guidance) guidance=1 ;;
     --dir)
       [ $# -ge 2 ] || { echo "--dir needs a path" >&2; exit 2; }
       dir="$2"
@@ -98,6 +102,28 @@ if active | grep -Eq '"plugin"[[:space:]]*:' || ! active | grep -Eq '"plugins"[[
 fi
 copy_once "$repo/templates/config.example.json" "$dir/config.json"
 copy_once "$repo/templates/pins.example.json" "$dir/pins.json"
+
+# The agent's guidance: how to put long work in the background and never poll it. Only installed
+# when asked for, and registered in free.jsonc's "instructions" so every session reads it.
+if [ "$guidance" = 1 ]; then
+  guide="$dir/agent-guidance.md"
+  copy_once "$repo/templates/agent-guidance.md" "$guide"
+  # One line added to the existing free.jsonc, in place, only if the entry is not there yet.
+  if active | grep -Fq "$guide"; then
+    echo "kept     $dir/free.jsonc (instructions)"
+  elif active | grep -Eq '"instructions"[[:space:]]*:[[:space:]]*\['; then
+    sed "/^[[:space:]]*\/\//!s|\"instructions\"[[:space:]]*:[[:space:]]*\[|\"instructions\": [\x22$guide\x22,|" "$dir/free.jsonc" >"$dir/free.jsonc.tmp"
+    cat "$dir/free.jsonc.tmp" >"$dir/free.jsonc"
+    rm -f "$dir/free.jsonc.tmp"
+    echo "updated  $dir/free.jsonc (instructions)"
+  else
+    # No instructions array yet: add one, written just after the plugins entry.
+    sed "/^[[:space:]]*\/\//!s|\"plugins\"[[:space:]]*:[[:space:]]*\[\"\./plugin\"\]|\"plugins\": [\"./plugin\"],\n  \x22instructions\x22: [\x22$guide\x22]|" "$dir/free.jsonc" >"$dir/free.jsonc.tmp"
+    cat "$dir/free.jsonc.tmp" >"$dir/free.jsonc"
+    rm -f "$dir/free.jsonc.tmp"
+    echo "updated  $dir/free.jsonc (instructions)"
+  fi
+fi
 (
   umask 077
   copy_once "$repo/templates/providers.env.example" "$dir/providers.env"
