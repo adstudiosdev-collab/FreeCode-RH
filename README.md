@@ -41,6 +41,8 @@ reads.
 git clone https://github.com/dweee/opencode-free-router
 cd opencode-free-router
 ./scripts/install.sh          # add --bb to also register a bb agent
+                             # add --agent-guidance to install the agent's guidance file
+                             #   (background work, no polling) and register it in free.jsonc
 ```
 
 To pin a release instead of tracking `master`, `git checkout vX.Y.Z` (see
@@ -238,6 +240,8 @@ Everything is optional. Nested maps merge with the defaults key by key.
 | `allCooling` | `"fail"` | what to do when every eligible model is cooling down: fail the request, or wait for the one that frees up first |
 | `refreshHours` | `6` | re-rank when `ranking.json` is older than this |
 | `contextHeadroom` | `0.85` | the share of a model's window a request may fill before the router looks for another |
+| `specialties` | `{}` | per specialty (`coding`, `algorithms`, `security`, `design`, `research`, `review`, `docs`): board → weight. Overrides the defaults in `src/specialty.mts`, which weigh the ranking's own boards for the work at hand. A model with none of a specialty's boards keeps its general score |
+| `loops` | `{ "enabled": false, "minRepeats": 5, "windowMs": 300000, "action": "model", "cooldownMs": 600000, "maxPerSession": 3 }` | notice a session asking for the same thing and getting the same answer. Only local hashes of a call's arguments and result are kept. `action`: `log`, `warn` (a synthetic message to the model) or `model` (change once per cooldown, only a session the router may move) |
 | `learnLimits` | `true` | remember what each provider says it can take, and do not offer it more than that |
 | `compact` | `enabled` true, `whenNoneFit` true, `keepTokens` 15000, `assumeTokens` 40000, `cooldownMinutes` 5 | when the router may ask opencode for its own compaction |
 | `agents` | `enabled` true, `spreadProviders` true, `maxPerProvider` 1, `refreshMinutes` 15, roles below | which subagents the router gives a free model of their own |
@@ -361,6 +365,9 @@ npm run test:coverage         # same, plus coverage/lcov.info (Node 26+)
 npm run lint:sh               # shellcheck
 ./scripts/e2e-failover.sh     # real opencode 2 + a fake 429 provider: failover, stickiness, fail-fast
 ./scripts/e2e-token-limits.sh # simulated providers only: token limits, learned ceilings, fail-fast
+./scripts/e2e-timing.sh       # real opencode 2, one slow local stream: model time vs tool time
+./scripts/e2e-quota.sh        # real opencode 2, one endpoint that reports x-ratelimit-* headers
+./scripts/e2e-install.sh      # a temporary install, a load check, an uninstall, and the stable installs untouched
 ```
 
 `e2e-token-limits.sh` is the one that needs no provider keys and no network: it runs two fake

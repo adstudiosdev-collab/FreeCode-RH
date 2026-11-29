@@ -6,6 +6,41 @@ release. A `[minor]` or `[major]` marker in a commit subject picks the bump; oth
 
 ## Unreleased
 
+- **A session that repeats itself is noticed.** The router keeps local hashes of each tool call's
+  arguments and of its answer, never either itself, and speaks up when the same pair comes back
+  unchanged: a log line with the counts, a synthetic message asking for another strategy, and, once
+  per cooldown and only on a session the router may move, a change to a *different* free model for a
+  fresh look at the same context. Off by default. New: `src/loops.mts`, `loops`.
+- **The model's own time is measured to the end of its answer, not to its headers.** Reading the
+  response body in `http.response` locks the stream opencode still needs (verified: opencode then
+  reports `ReadableStream is locked` and retries without ever answering), so the clock now stops on
+  opencode's own `session.step.streamed` event, which arrives before any tool of that step runs. A
+  retry's wait is measured as the time it actually takes, a subagent child's run is credited to its
+  parent only where the two overlap, and a turn with no generation records no model time. New:
+  `scripts/e2e-timing.sh`.
+- **A provider that says it has run out is believed.** `x-ratelimit-remaining-requests` and its
+  companions are read from the response headers and put the provider on the router's own provider
+  cooldown until exactly the reset it declares. Silence is not zero: a provider that says nothing is
+  left alone, and one request left is reported before it is spent. New: `src/quota.mts`,
+  `scripts/e2e-quota.sh`.
+- **The specialty weighs the boards the ranking already has.** `coding`, `algorithms`, `security`,
+  `design`, `research`, `review` and `docs` re-weight the ranking's own source percentiles for the
+  work at hand; a model with none of those boards keeps its general score, and a low-confidence
+  classification changes nothing. New: `src/specialty.mts`, `specialties`.
+- **Subagents are spread per conversation.** The siblings that matter are the ones running now, so a
+  child that inherited its parent's model gets one whose provider neither its parent nor a running
+  sibling holds; a finished sibling stops holding one. New: `spreadSibling` in `src/agents.mts`.
+- **A private project's title never leaves for a name.** Setting `result` on opencode's title hook
+  skips the model request (verified), so on a project whose policy forbids the provider the title
+  comes from the session's own first words instead. New: `localTitle` in `src/tokens.mts`.
+- **The agent is told how to work in the background**, and the install can register it:
+  `install.sh --agent-guidance` writes `agent-guidance.md` and adds it to `free.jsonc`'s
+  `instructions` (verified: it reaches every session). New: `scripts/e2e-install.sh` for a temporary
+  install, a load check, an uninstall and proof that no established installation was touched.
+- **The attribution names the sources the run reached**: without `ARTIFICIAL_ANALYSIS_API_KEY` those
+  boards are empty and the ranking no longer credits them.
+- Documented that `freeTier` merges with the defaults: `allowProviders` is the strict switch.
+
 - **Only a model with room is offered a session.** The router weighs the session (opencode's own token
   counts when it has them, an estimate when it does not), reads each model's real window
   (`min(limit.input, limit.context)`, the number opencode compacts against) and leaves out any model

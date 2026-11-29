@@ -2,314 +2,290 @@
 
 - **Copia de trabajo:** `/mnt/d/Proyectos/Programas/free-router-dev.iRSGkH`
 - **Instalación estable (intacta):** `/mnt/d/Proyectos/Programas/opencode-free-router-runtime`
-- **Base de partida:** commit `94b3cc8` del repo local creado para esta trabajo
-  (`git log --oneline`). opencode del host: **v2.4.2**; SDK de plugin usado para tipos:
-  `@opencode/plugin` **2.0.32**.
-- **Estado:** las 7 etapas de mejora están implementadas y probadas. **La versión nueva NO se ha
-  instalado sobre la estable** (ver "Instalación" más abajo).
+- **Base de partida:** commit `94b3cc8` del repo local de esta copia
+- **Estado actual:** commit `489fb96` (16 commits). opencode del host: **v2.4.2**; SDK de plugin
+  usado para tipos: `@opencode/plugin` **2.0.32**.
+- **Punto de restauración local:** tag `restore-20261128` (commit `cbfdad6`), sin credenciales.
+- **Pruebas:** `node --test test/*.test.ts` → **195 pruebas, 0 fallos**; `npx tsc` → sin errores.
+- **La versión nueva NO se ha instalado sobre la estable** (ver "Instalación").
+
+> Todo lo que este informe afirma como hecho está verificado por una prueba automática o por una
+> ejecución real contra opencode 2.4.2 con proveedores locales simulados. Lo que no lo está, aparece
+> en "Pendiente" con el motivo.
 
 ---
 
-## 1. Resumen de las mejoras
+## 1. Lo que se pidió, y en qué quedó
 
-### 1.1 Administración inteligente de tokens (etapa 1)
-
-- **Ventana real por modelo.** `decodeModel` lee `limit.input` y `limit.output` del catálogo de
-  opencode. La ventana que usa el router es `min(limit.input, limit.context)`, el mismo número con el
-  que opencode planifica su compactación. Antes sólo se leía `limit.context`.
-- **Tamaño real de la sesión.** `src/tokens.mts` mide la conversación a partir de los tokens que
-  opencode registró para su última petición (`input + cache.read + cache.write + output`, porque lo
-  que genera el modelo permanece en la conversación). Sin datos reales (sesión nueva o sin
-  respuestas) estima por caracteres: 4 por token, redondeo hacia arriba y un 15 % de margen.
-- **Filtro de encaje.** Un modelo que no puede contener la sesión no es candidato
-  (`contextHeadroom`, 85 % por defecto). Si ninguno cabe, el router compacta y elige la ventana más
-  grande; si ni siquiera una sesión compactada cabe, la petición falla de inmediato con un mensaje
-  claro en `router.log`.
-- **Límites aprendidos.** Un error del proveedor se lee como cifras
-  (`src/lib.mts: parseTokenLimit`). El caso que motivó este trabajo —
-  `Request too large for model ... on tokens per minute (TPM): Limit 7000, Requested 46886` — se
-  convierte en un techo de 7000 tokens por petición para ese modelo, guardado en
-  `cache/token-limits.json` (una entrada por modelo, 7 días, máximo 200). Ese modelo no vuelve a
-  recibir una petición de ese tamaño: no se reintenta lo que nunca va a entrar.
-- **Nueva decisión de fallo `tooLarge`** en `classifyFailure`: no es un modelo roto, es una petición
-  demasiado grande. La política por tipo:
-  - *ventana del modelo demasiado pequeña* → cambiar a un modelo con sitio; si no hay ninguno, se
-    deja la recuperación nativa de opencode (compactar y reintentar una vez), para no compactar dos
-    veces.
-  - *cuota por minuto (TPM/TPD)* → se compacta para el siguiente turno y la petición **no** se
-    repite, porque ningún reintento puede entrar en el límite por minuto.
-
-### 1.2 Compactación inteligente (etapa 2)
-
-- Se usa la **compactación nativa** de opencode (`ctx.session.compact`), no un resumen propio: cuesta
-  una petición y opencode ya sabe hacerlo.
-- Se pide como máximo una vez por sesión cada `compact.cooldownMinutes` (5 por defecto) y sólo cuando
-  el router puede hacer algo con ella (ningún modelo libre cabe).
-- `templates/free.jsonc` declara `compaction` con resumen **local** (`summary`, no `native`): un
-  checkpoint cifrado de un proveedor no se puede usar con otro, y este router mueve las sesiones entre
-  proveedores libres.
-- El trabajo largo continúa tras un cambio de proveedor: el router mide la sesión, elige un modelo con
-  ventana suficiente y, si hace falta, compacta antes de enviar.
-
-### 1.3 Orquestación multiagente (etapa 3)
-
-- `src/agents.mts` da a **cada subagente sin modelo propio** uno de los modelos libres del router,
-  mejor candidato primero y **de otro proveedor mientras haya candidatos** (`agents.spreadProviders`,
-  `agents.maxPerProvider`): los hijos paralelos no comparten una sola cuota.
-- Nunca se toca un agente que ya tiene modelo, ni un agente primario, ni un agente `all` (darvia el
-  modelo de sesión quitaría el enrutado al usuario).
-- Una **sesión hija que corre un modelo libre del router** sí se mantiene viva (failover incluido),
-  porque fue el router quien le dio ese modelo; una sesión propia del usuario sin padre sigue siendo
-  intocable.
-- Profundidad de subagentes: `free.jsonc` fija `experimental.subagent_depth` en 1 (el valor por
-  defecto de opencode), es decir, sin recursión.
-- El agente principal sigue siendo quien integra: el router no crea agentes ni cambia permisos.
-
-### 1.4 Adaptive mejorado (etapa 4)
-
-- `classifyTask` ahora recibe **señales de la sesión**, no sólo el último mensaje: tamaño en tokens,
-  número de mensajes, fallos sufridos en la ejecución, pasos dados y la dificultad anterior. Una tarea
-  que ya falló no vuelve a ser "simple", y una sesión compleja no baja de categoría a mitad de camino.
-- Especialidades: `coding`, `algorithms`, `security`, `design`, `research`, `review`, `docs`,
-  `general`, con la más específica primero (una pregunta de seguridad sigue siendo de seguridad aunque
-  hable de código). Devuelve también `confidence`, para que el router sepa cuándo la clasificación es
-  una suposición.
-- Selección: calidad + velocidad + fiabilidad, **más la ventana real y la disponibilidad** (los modelos
-  en cooldown quedan fuera). Histéresis de 0.04: un modelo sólo un poco mejor no reemplaza al que la
-  sesión ya usa. Se conservan los cinco modos: `free/auto`, `free/nix`, `free/quality`,
-  `free/efficient`, `free/adaptive` (ahora también declarados en la plantilla).
-
-### 1.5 Estadísticas (etapa 5)
-
-- `performance.jsonl` separa **el tiempo del modelo** (de la petición enviada a la respuesta recibida,
-  medido con los hooks `http.request`/`http.response`, sólo peticiones del bucle del agente) del
-  **tiempo de las herramientas** (el resto del turno). Un modelo rápido enterrado en herramientas
-  lentas ya no parece lento.
-- Registra resultado por tipo: `success`, `failure`, `quota`, `interrupted`, `toobig`, y etiqueta
-  dificultad y especialidad del trabajo.
-- Un turno interrumpido no es un fallo; una respuesta técnicamente correcta no cuenta como prueba de
-  calidad (no hay señal de contenido, sólo de funcionamiento).
-- Rotación a 1 MiB, ventana de 7 días, y **sólo números**: nunca un prompt, nunca una respuesta,
-  nunca una credencial.
-
-### 1.6 Recuperación y estabilidad (etapa 6)
-
-- El failover validado con proveedores simulados (HTTP 429/5xx, streams cortados) se mantiene: las 35
-  pruebas originales del plugin siguen pasando, con las expectations actualizadas sólo donde la
-  política cambió a propósito.
-- Con todos los modelos elegibles en cooldown **no se usa ninguno** (`allCooling: "fail"`, por defecto);
-  `allCooling: "wait"` permite esperar al que se libera primero, como opción explícita.
-- Sesiones hijas, sesiones borradas y sesiones ilegibles se tratan sin romper el bucle de eventos; cada
-  fallo de hook se registra y se descarta.
-- Compactación con cuenta atrás por sesión, presupuesto de cambios por turno (`maxSwitchesPerTurn`),
-  serialización de reintentos con espera máxima de 30 s (existente, conservado).
-- El e2e nuevo `scripts/e2e-token-limits.sh` cubre límites de tokens sin tocar la red.
-
-### 1.7 Privacidad y seguridad (etapa 7)
-
-- `projects`: restricciones por proyecto, por directorio (un directorio padre cubre a sus hijos) o por
-  `project:<id>`, con `excludeProviders`, `allowProviders` y `minContext`.
-- `allowProviders`: la forma estricta para código privado — sólo esos proveedores pueden usarse.
-- Nunca se selecciona un modelo de pago: `isEligible` exige que el proveedor esté en el allowlist
-  libre y que el precio real sea cero en todos sus tramos; la comprobación se repite contra el catálogo
-  en vivo en cada elección.
-- No se leen, copian, registran ni transmiten credenciales: `cache/candidates.json` sigue quitando
-  cabeceras, cuerpos y ajustes de proveedor, y los hooks HTTP sólo miden tiempos.
+| Prioridad | Petición | Estado | Verificación |
+|---|---|---|---|
+| 1 | Detección del bucle de herramientas | **Completada** | diagnóstico con datos + `src/loops.mts` + 12 pruebas unitarias y 6 de plugin + ejecución real (V14) |
+| 2 | Autonomía y segundo plano | **Completada** | `autonomy.mts`, guía para el agente, `install.sh --agent-guidance`; V6, V7, V15 y una ejecución real que carga la guía |
+| 3 | Corrección del tiempo de inferencia | **Completada** | medición hasta el final de la generación (V8, V9, V12) + atribución con reintentos, subagentes y paralelos |
+| 4a | Cuota con cabeceras reales | **Completada** | `src/quota.mts` + `scripts/e2e-quota.sh` (V15, V16) |
+| 4b | Selección por especialidad | **Completada** | `src/specialty.mts` + 7 pruebas unitarias y 2 de plugin |
+| 4c | Fuentes y categorías de benchmarks | **Completada** | la atribución ya sólo nombra las fuentes alcanzadas; pesos por especialidad sobre los tableros reales |
+| 4d | Subagentes por conversación | **Completada** | `spreadSibling` + 3 pruebas de plugin |
+| 4e | Privacidad: solicitudes auxiliares | **Completada** | hook `title` con resultado local (V17) + prueba de plugin |
+| 4f | Pruebas end-to-end | **Completada** | `e2e-timing.sh`, `e2e-quota.sh` (nuevos) y `e2e-install.sh` |
+| 4g | Instalación temporal y restauración | **Completada** | `e2e-install.sh` + sección 6 de este informe |
 
 ---
 
-## 2. Comparación entre la versión estable y la nueva
+## 2. El bucle de herramientas (prioridad 1): qué lo causó y qué se hizo
 
-| Aspecto | Estable (0.1.8 + ajustes del fork) | Nueva (esta copia) |
-|---|---|---|
-| Ventana de contexto | sólo `limit.context` | `min(limit.input, limit.context)`, filtro de encaje por sesión |
-| Tamaño de sesión | no se medía | tokens reales de opencode o estimación conservadora |
-| Límites del proveedor | se descubrían fallando (p. ej. Groq 7.000 TPM) | se aprenden y se recuerdan 7 días por modelo |
-| Petición demasiado grande | `request too large` → failover inmediato siempre | failover sólo si otro modelo cabe; si no, compactación nativa o recuperación propia de opencode |
-| Compactación | sólo la automática de opencode | la nativa, pedida por el router cuando ningún modelo cabe (con enfriamiento por sesión) |
-| Subagentes | heredan el modelo del padre (misma cuota) | modelo propio por rol, repartido entre proveedores |
-| Clasificación de tarea | último mensaje, palabras clave | mensaje + tamaño, turnos, fallos y dificultad previa; especialidades y confianza |
-| Métricas | éxito/fallo/cuota + duración del turno | éxito/fallo/cuota/interrumpido/demasiado grande + tiempo de inferencia frente a herramientas + dificultad y especialidad |
-| Archivo de métricas | crecía sin límite | rota a 1 MiB, ventana de 7 días |
-| Proveedores por proyecto | no existía | `projects` y `allowProviders` |
-| Todos enfriando | fallo cerrado | fallo cerrado por defecto, espera opcional |
-| Instalación | faltaban 3 módulos: una instalación nueva no cargaba | `install.sh`/`uninstall.sh` copian y borran los 6 módulos |
-| Tipos | `npm run check` fallaba con 12 errores | `npx tsc` limpio |
-| Pruebas | 81 | **125** |
+### 2.1 El diagnóstico, con datos
 
----
+La sesión anterior (`ses_ddb61b491ffe3P0IJzQ924bCLw`) repitió el mismo comando 29 veces en 40
+segundos, con **exactamente la misma respuesta** cada vez. Reconstruido desde la base de datos de
+opencode:
 
-## 3. Arquitectura
+- **29 llamadas idénticas** (`grep -c PROBE …`) con resultado idéntico (`"0\n"`), más 31 de
+  `cat …; git status …` y 27 de `grep -E '^## |^###'` sobre el mismo fichero.
+- **La sesión nunca se compactó** (`time_compacting` vacío) → la compactación queda descartada.
+- **El modelo no cambió ni una vez** (todas las respuestas de `nvidia/stepfun-ai/step-5-preview`) →
+  el router queda descartado.
+- **Ningún error**: cada resultado se entregó correctamente al modelo (`content:
+  [{type:"text",text:"0\n"}]`) → las herramientas quedan descartadas.
 
-```
-src/
-  lib.mts        tipos y helpers puros: config, estado, elegibilidad, clasificación de fallos,
-                 parseTokenLimit, políticas por proyecto, orden y selección de candidatos
-  tokens.mts     estimación de contexto, ventana real de un modelo, límites aprendidos, veredicto
-                 de encaje   (nuevo)
-  adaptive.mts   clasificación de dificultad/especialidad desde mensaje + señales de sesión
-  scoring.mts    puntuación dinámica (calidad/velocidad/fiabilidad + histéresis sticky)
-  agents.mts     asignación de modelos a subagentes   (nuevo)
-  performance.mts métricas por modelo (inferencia vs herramientas, por dificultad)
-  rank.mts       ranker CLI
-  plugin/index.ts  el plugin: hooks prompt/retry/context/http.request/http.response,
-                   tamaños de sesión, compactación, elección, failover, subagentes
-```
+**Conclusión: fue el modelo.** Con un contexto que llegó a 137 000 tokens en caché, perdió la pista
+de lo que ya había hecho. No es un fallo del sistema: es el comportamiento que hay que detectar.
 
-Flujo de una petición:
+### 2.2 Lo implementado
 
-1. `prompt hook` → mide la sesión (`session.context`) → clasifica la tarea (modo adaptive) →
-   `choose()` filtra por ventana y cooldown, ordena por el modo y respeta la histéresis → si nada
-   cabe, pide compactación nativa y reintenta con el tamaño asumido → cambia el modelo de la sesión.
-2. `http.request`/`http.response` → mide el tiempo propio del modelo.
-3. `retry hook` → clasifica el fallo → `failover` (cuota/auth/remoción/rate/server) o `tooLarge`
-   (no cabe: cambiar de modelo, o compactar y no repetir) o `wait` (dejar el reintento de opencode).
-4. `session.execution.*` → registra métricas separando inferencia y herramientas.
-5. `setup` + temporizador → refresca ranking y la asignación de modelos de subagentes.
+`src/loops.mts` (decisiones puras) + lectura de `session.tool.called` / `session.tool.success` en el
+plugin:
 
-Estado en disco: `state.json` (modelo por sesión, cooldowns), `ranking.json`,
-`cache/token-limits.json`, `performance.jsonl`, `router.log`, `cache/candidates.json`.
+- **Sólo hashes.** De cada llamada se guarda un digest local de los argumentos y otro del
+  resultado. Nunca el comando, nunca la respuesta, nunca una ruta. Hay una prueba que lo comprueba
+  con un secreto dentro.
+- **Sondeo legítimo frente a repetición estéril.** Un bucle es el **mismo par (argumentos,
+  resultado)** repetido `loops.minRepeats` veces dentro de `loops.windowMs`, aunque haya otras
+  llamadas en medio (el caso A-B-A-B). Un comando cuyo resultado *cambia* es una sesión trabajando.
+- **Avisar al modelo** (`loops.action: "warn"`): un `session.synthetic` con lo que pasa, por
+  números, y lo que hacer en su lugar. Verificado en una ejecución real: el mensaje llega a la
+  sesión (seq 48 del mensaje sintético) y el turno continúa.
+- **Cambiar de modelo** (`loops.action: "model"`): una vez por enfriamiento, a un modelo
+  **distinto** (el actual se excluye al elegir, porque la adherencia del router devolvería el mismo)
+  y **sólo en una sesión que el router pueda mover**. Una sesión en un modelo elegido por el usuario
+  no se toca: hay una prueba exacta para eso.
+- **Sin ciclos de recuperación infinitos.** `loops.cooldownMs` (10 min) de silencio tras cada
+  intervención y `loops.maxPerSession` (3) de presupuesto: agotado, el router se calla.
+- **Conserva el progreso.** No interrumpe el turno, no reejecuta nada, no toca permisos.
+- **Desactivado por defecto** (`loops.enabled: false`): nadie es vigilado si no lo pide.
 
 ---
 
-## 4. Resultados de las pruebas
+## 3. Autonomía y segundo plano (prioridad 2)
 
-### Unitarias y de tipo
+Verificado contra el binario de opencode 2.4.2 y con ejecuciones reales:
 
-| Comando | Resultado |
+| Comprobación | Resultado |
 |---|---|
-| `node --test test/*.test.ts` (línea base del fork) | 81 pruebas, 0 fallos |
-| `node --test test/*.test.ts` (esta versión) | **126 pruebas, 0 fallos** |
-| `npx tsc` (TypeScript 7, `strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`) | **sin errores** — la línea base tenía 12, todos en código del fork |
-| `npm run lint:sh` | **no ejecutado**: `shellcheck` no está instalado en este entorno (los scripts pasan `sh -n`) |
+| Parámetro nativo para trabajo largo | la herramienta `shell` acepta **`background: true`**: «Run the script in the background and return immediately with its job ID… You will be notified when it completes. DO NOT poll for completion.» |
+| Tiempo en primer plano | `timeout`, **120 000 ms por defecto**; al vencer el trabajo pasa a background y opencode inyecta el aviso de no esperar. `ctrl+b` o `POST /api/session/:sessionID/background` hacen lo mismo a mano |
+| ¿Puede un plugin mover herramientas a background? | **NO** (`ctx.session` no tiene `background`; `ctx.shell` sólo tiene `hook`). El router no lo intenta: no finge una capacidad que no tiene |
+| ¿Cómo llegan instrucciones permanentes? | `free.jsonc` → **`"instructions": ["ruta.md"]`** (verificado: el fichero instalado aparece en las instrucciones de la sesión) y `AGENTS.md`/`CLAUDE.md` |
 
-Reparto de las 45 pruebas nuevas: `tokens.test.ts` (9), `agents.test.ts` (4), `adaptive.test.ts` (7),
-`performance.test.ts` (5), y 20 en `test/plugin.test.ts` (tamaño de sesión y compactación, límites
-aprendidos, subagentes, políticas de proyecto, tiempo de inferencia frente a herramientas, estabilidad
-y privacidad). Además, una prueba nueva comprueba que **cada módulo que importa el plugin se copia en
-`install.sh`, se borra en `uninstall.sh` y se copia en los dos e2e**: esa comprobación existía sólo
-porque un módulo faltante rompía la instalación.
-
-### End-to-end
-
-| Script | Resultado |
-|---|---|
-| `./scripts/e2e-token-limits.sh` (nuevo, proveedores simulados) | **PASS** — `ok token limit: opencode/seaglass-alpha-free -> opencode/tidepool-alpha-free (retried in the same run)`, `ok refused: … on cooldown and the session moved on`, `ok sticky: …`, `ok fail fast: exit 1 with no eligible model` |
-| `./scripts/e2e-failover.sh` (existente, opencode real + Zen) | **no ejecutado**: consume cuota real de Zen |
-
-### Pruebas que fallaron y por qué
-
-- La versión anterior del e2e con proveedores simulados fallaba porque opencode 2.4.2 no materializa
-  un proveedor declarado en la config cuyo paquete npm no está instalado. Se resolvió apuntando el
-  proveedor integrado `opencode` a un endpoint local y restringiendo `freeTier` a ese proveedor, de
-  modo que ninguna petición sale del equipo. Queda documentado en PROGRESO.md.
-- La expectativa de `decodeModel` en `test/lib.test.ts` cambió a propósito: ahora también lee
-  `limit.input` y `limit.output`, que la fixture real trae. La comprobación equivalente (el contexto)
-  se conserva.
-- La prueba "un padre borrado no es el modelo de nadie" cambió a propósito: una sesión hija que corre
-  un modelo libre del router ahora sí se mantiene viva (failover incluido), porque fue el router quien
-  le dio ese modelo. La comprobación equivalente — una sesión propia del usuario sin padre queda
-  intacta — está en la prueba anterior.
+- `templates/agent-guidance.md`: la guía que se le da al agente (background para builds, pruebas,
+  instalaciones y servidores; los 120 s reales; no sondear; seguir con otro trabajo independiente;
+  subagentes sólo para trabajo independiente; no aprobar permisos por el usuario).
+- `install.sh --agent-guidance`: instala esa guía y la registra en `free.jsonc` (opcional, sin tocar
+  nada más; reejecutar no duplica la entrada).
+- El router **nunca bloquea un hook**: su trabajo largo corre en background con `autonomy.mts`
+  (`mayStart`/`pruneInflight`: una sola tarea de cada tipo en vuelo, sin duplicados) y el reloj de
+  inferencia sólo lee eventos, nunca espera.
 
 ---
 
-## 5. Riesgos y limitaciones
+## 4. Estadísticas (prioridad 3): la medición corregida
 
-- **Estimación sin datos reales.** Una sesión nueva no tiene tokens registrados: se estima por
-  caracteres. Puede sobreestimar (compactación anticipada) o subestimar (fallo del proveedor que
-  abre el camino al límite aprendido).
-- **La compactación se aplica en el siguiente límite de paso** de opencode: la petición en vuelo
-  todavía lleva el contexto completo. Por eso, tras compactar, se elige la ventana más grande
-  disponible.
-- **Un límite aprendido es un techo por petición, no una cuota real.** Un TPM puede ser más alto en
-  otro momento; el router es conservador a propósito.
-- **Políticas por proyecto** se resuelven con el proyecto donde se carga el router
-  (`ctx.location.project`), que es como ejecuta `opencode-free` (un servidor privado por directorio).
-  Una sesión de otro proyecto en el mismo proceso usa la política de éste.
-- **La asignación de subagentes es global**, no por sesión: reparte proveedores entre roles, no por
-  conversación. Una sesión hija conserva el modelo que se le asignó salvo que falle.
-- **No hay señal de calidad.** Las métricas miden funcionamiento, no bondad de la respuesta; la
-  calidad sigue viniendo del ranking de benchmarks.
-- **`npm run lint:sh` no se ha podido ejecutar**: `shellcheck` no está instalado en este entorno. Los
-  scripts pasan `sh -n` (sintaxis) y el e2e se ejecuta de verdad.
-- **No se ha probado contra la instalación estable.** El e2e nuevo usa únicamente proveedores
-  simulados (ninguna petición de IA sale del equipo) y pasa; el e2e antiguo
-  (`e2e-failover.sh`) necesita red y modelos reales de Zen, así que no se ejecutó.
-- **El e2e simulado tarda unos seis minutos**, porque su primera ejecución refresca el ranking y
-  descarga los leaderboards de LMArena. No realiza peticiones de IA, pero sí esa descarga.
+### 4.1 El fallo encontrado
 
----
+La implementación pendiente de la sesión anterior leía el cuerpo de la respuesta en el hook
+`http.response`. **Rompía el stream**: verificado experimentalmente, opencode respondía
+`ERR_INVALID_STATE: ReadableStream is locked`, reintentaba seis veces y no producía ninguna
+respuesta. La variante de control (sin tocar el cuerpo) entregaba los 24 fragmentos sin problemas.
 
-## 6. Funciones pendientes
+### 4.2 La corrección
 
-- Cuotas diarias por proveedor con datos reales: `ctx.session.stats({from,to})` da el consumo real
-  por modelo y está declarado en el contexto del router, pero todavía no se usa para decidir (haría
-  falta una tabla de cuotas por proveedor, que hoy no existe en el catálogo).
-- Elección por especialidad con datos propios: hoy la especialidad etiqueta y ordena el registro, no
-  reordena candidatos (no hay benchmarks por especialidad para modelos libres).
-- Reintento de compacción cuando la compactación nativa no cabe (opencode ya reintenta con una
-  petición más pequeña; el router podría podar antes).
-- Reejecutar `npm run lint:sh` con shellcheck instalado y `npm run test:coverage`.
-- Probar el plugin dentro de opencode con subagentes reales (el e2e con proveedores simulados cubre
-  la ruta de tokens; la de subagentes está cubierta por pruebas unitarias).
+El reloj se para con la señal que opencode mismo emite: **`session.step.streamed`**, que llega
+**antes** de que corran las herramientas de ese paso (verificado: `session.tool.called +4548` →
+`session.step.streamed +4549` → `session.tool.success +4877`). El cuerpo no se toca nunca.
+
+- `scripts/e2e-timing.sh` (nuevo): `ok inference 878ms covers the whole 782ms generation, not just
+  the headers`, con el texto de la respuesta intacto y sin contenido en las métricas.
+- **Atribución verificada** con pruebas para: peticiones paralelas (cada sesión con su reloj),
+  reintentos (la espera se mide como el tiempo que **realmente** tarda, no el retraso *declarado*,
+  que podía ser mayor que el turno), compactación, espera de subagentes (sólo el solapamiento con el
+  turno del padre) y herramientas (nunca contadas como tiempo del modelo).
+- Un turno sin generación no registra un cero que parezca una medida, y una respuesta abortada
+  antes de terminar se liquida donde ocurre, sin filtrarse al turno siguiente.
 
 ---
 
-## 7. Instalación de la nueva versión
+## 5. Las mejoras de la prioridad 4
 
-**No está instalada.** Para instalarla, sobre una copia de seguridad previa de la estable:
+### 5.1 Cuota con datos del proveedor
+
+`src/quota.mts` lee `x-ratelimit-remaining-requests`, `x-ratelimit-remaining-tokens`,
+`x-ratelimit-limit-requests` y `x-ratelimit-reset-requests` (verificado: llegan intactos al hook).
+Un proveedor que dice que no le quedan peticiones se pone en el **mismo cooldown de proveedor** que
+ya usaba el router (`<proveedor>/*`, clase `quota`), hasta exactamente el momento que dijo.
+`scripts/e2e-quota.sh` lo comprueba de extremo a extremo contra el reloj propio del proveedor.
+
+El silencio no es un cero: un proveedor que no dice nada queda «desconocido», una respuesta parcial
+nunca borra un dato anterior, y quedar una sola petición se avisa antes de gastarla.
+
+### 5.2 Selección por especialidad
+
+`src/specialty.mts` re-pondera **los tableros que el ranking ya tiene** (el `pct` de cada fuente por
+modelo) según el trabajo: `coding`, `algorithms`, `security`, `design`, `research`, `review`,
+`docs`. Anulables desde `config.json` → `specialties`.
+
+- Un tablero en el que el modelo no está **no es un cero**: la puntuación se normaliza sobre los
+  pesos presentes, y un modelo sin ninguno conserva su puntuación general (ni premiado ni castigado).
+- Sólo actúa con clasificación suficiente; la confianza ahora cuenta también la evidencia de la
+  especialidad (cuántas de sus palabras aparecieron), no sólo las señales de dificultad.
+- Se aplica en todos los modos que reordenan, `free/auto` incluido. Sin especialidad fiable, el orden
+  es exactamente el del ranking.
+
+### 5.3 Fuentes y categorías de benchmarks
+
+- La `attribution` del ranking ahora nombra **las fuentes que la ejecución alcanzó**: sin
+  `ARTIFICIAL_ANALYSIS_API_KEY` esos tableros están vacíos y el ranking ya no los acredita. Prueba
+  con las dos redacciones.
+- Los pesos por especialidad usan los nombres reales de los tableros; hay una prueba que falla si un
+  peso apunta a un tablero que el ranking no produce.
+- Nota honesta: `freeTier` **fusiona** con los valores por defecto (añade, no reemplaza). Para
+  *restringir* a unos proveedores concretos está `allowProviders`. Documentado en el README y con
+  prueba.
+
+### 5.4 Subagentes por conversación
+
+`spreadSibling` reparte los modelos de los subagentes **por conversación**: cuando empieza el turno de
+una sesión hija que heredó el modelo de su padre, recibe uno de los modelos libres del router cuyo
+proveedor no es el del padre ni el de ningún hermano **en marcha** (un hermano terminado deja de
+sujetar un proveedor). Si el reparto es imposible, recibe el mejor candidato disponible. Sólo se toca
+una sesión que el router ya considera suya; una hija que ya tiene modelo libre propio se deja en paz.
+
+### 5.5 Privacidad: solicitudes auxiliares
+
+La petición del título lleva la conversación a cualquier modelo. Verificado que poniendo `result` en
+el hook `title` **la petición no sale**: en un proyecto con política (`allowProviders` o
+`excludeProviders`), el router pone un título construido de la primera frase del usuario (una línea,
+60 caracteres, sólo memoria) y no se hace ninguna petición auxiliar. Sin política, el título se deja
+a opencode.
+
+---
+
+## 6. Instalación temporal y restauración
+
+`scripts/e2e-install.sh` (nuevo) hace el ciclo completo **sin tocar ninguna instalación establecida**:
+
+1. instala en un directorio desechable (con un `opencode` falso que sólo informa la versión);
+2. comprueba que se copiaron **todos** los módulos que el router carga (10), que es justo lo que una
+   instalación nueva necesita para no romperse;
+3. ejecuta opencode una vez con ese plugin y verifica que carga y que `free/auto` se enruta — sin
+   llamar a ningún modelo real, porque `allowProviders: ["free"]` no deja ninguno elegible;
+4. desinstala y verifica que los ficheros del usuario sobreviven y que el código y el wrapper se van;
+5. **comprueba que las fuentes de las instalaciones establecida y experimental conservan su mtime**,
+   es decir, que nada fuera del directorio temporal se escribió.
+
+Nota importante que el propio check destapó: `FREE_ROUTER_DIR` se hereda del entorno, así que una
+shell que ya corre un router apuntaría una instalación nueva a él. El e2e lo fija explícitamente al
+directorio temporal.
+
+Para instalarla de verdad, sobre una copia de seguridad previa de la estable:
 
 ```sh
-# 1. Copia de seguridad de la instalación estable (recomendado)
 cp -a /mnt/d/Proyectos/Programas/opencode-free-router-runtime \
       /mnt/d/Proyectos/Programas/opencode-free-router-runtime.backup-$(date +%Y%m%d-%H%M%S)
-
-# 2. Instalar desde la copia de desarrollo
 cd /mnt/d/Proyectos/Programas/free-router-dev.iRSGkH
 ./scripts/install.sh            # añade --bb si usas el agente de bb
+                               # añade --agent-guidance para la guía del agente
 ```
 
-`install.sh`:
+`install.sh` copia los diez módulos de `src/`, **no sobrescribe** `free.jsonc`, `config.json`,
+`pins.json`, `providers.env`, `ranker.env`, `ranking.json` ni `state.json`, y sólo reescribe la
+entrada `plugin` → `plugins` de un `free.jsonc` antiguo.
 
-- copia los seis módulos de `src/` al directorio de instalación (por defecto
-  `~/.config/opencode/free-router`, o el que indique `--dir`);
-- **no sobrescribe** `free.jsonc`, `config.json`, `pins.json`, `providers.env`, `ranker.env`,
-  `ranking.json` ni `state.json`;
-- sólo reescribe la entrada `plugin` → `plugins` de un `free.jsonc` antiguo.
-
-Después de instalar, conviene:
+### Restaurar
 
 ```sh
-node <dir>/rank.mts --status      # ver la ranking y los cooldowns
-opencode-free run "..."           # probar
-```
-
-Nuevas claves de `config.json` (todas opcionales, fusionan con los valores por defecto):
-`contextHeadroom`, `learnLimits`, `compact`, `agents`, `projects`, `allowProviders`, `allCooling`,
-`cooldownMinutes.context`. `templates/config.example.json` está sincronizado con los defaults (hay
-una prueba que lo comprueba).
-
-## 8. Restauración de la versión anterior
-
-Opción A — desde la copia de seguridad del directorio de instalación:
-
-```sh
-./scripts/uninstall.sh            # quita el código y el wrapper, conserva tus archivos
+./scripts/uninstall.sh            # quita el código y el wrapper, conserva tus ficheros
 cp -a <copia-de-seguridad>/. /mnt/d/Proyectos/Programas/opencode-free-router-runtime/
 ```
 
-Opción B — desde el repo del fork (`git checkout` de la versión anterior):
-`/mnt/d/Proyectos/Programas/opencode-free-router` conserva el historial; la versión estable
-corresponde al último commit antes de este trabajo (`91bb4a3` o el que marque `git log`).
-
-Opción C — desde esta copia de desarrollo. El estado inicial está en el commit `94b3cc8` y cada
-etapa tiene el suyo, así que se puede volver a cualquiera:
+O desde esta copia de desarrollo, que tiene cada etapa en su commit:
 
 ```sh
 git checkout 94b3cc8 -- src test templates scripts   # estado inicial del fork
-git checkout dd5c9cd -- src test templates scripts   # tras las etapas 1-2
-git log --oneline                                    # todas las etapas
+git log --oneline                                      # las 16 etapas
+git checkout restore-20261128 -- src test templates scripts   # el estado con el que empezó esta sesión
 ```
 
 Si algo quedara a medias, basta con reinstalar la versión anterior: ninguna mejora nueva escribe en
 sitios que la anterior no conozca salvo `cache/token-limits.json`, que se puede borrar sin más.
+
+---
+
+## 7. Resultados de las pruebas
+
+| Comando | Resultado |
+|---|---|
+| `node --test test/*.test.ts` | **195 pruebas, 0 fallos** |
+| `npx tsc` (strict, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`) | sin errores |
+| `./scripts/e2e-timing.sh` | **PASS** — `inference 878ms covers the whole 782ms generation` |
+| `./scripts/e2e-quota.sh` | **PASS** — proveedor sin cupo retenido 120 s exactos, turno en vuelo intacto, turno nuevo falla rápido, proveedor silencioso intacto |
+| `./scripts/e2e-install.sh` | **PASS** — instalación temporal, carga, desinstalación y fuentes establecidas intactas |
+| `./scripts/e2e-token-limits.sh` | **PASS** (failover por límite de tokens, límite aprendido, sticky, fail-fast) |
+| `./scripts/e2e-failover.sh` | **no ejecutado**: consume cuota real de Zen |
+
+Reparto de las pruebas nuevas de esta sesión: `loops.test.ts` (12), `quota.test.ts` (9),
+`specialty.test.ts` (7), `tokens.test.ts` (1 de `localTitle`), `agents.test.ts` (3 de
+`spreadSibling`), `rank.test.ts` (1 de atribución) y 14 en `plugin.test.ts` (bucle, cuota,
+especialidad, reparto de subagentes, título local, y las fases del tiempo). Los e2e cubren además
+`e2e-timing.sh`, `e2e-quota.sh` y `e2e-install.sh`.
+
+---
+
+## 8. Limitaciones conocidas
+
+- **La detección de bucles mide repetición, no inutilidad.** Un modelo que hace 30 cosas distintas
+  sin avanzar no es un bucle para el router. Se detecta lo que se puede ver: lo mismo, con la misma
+  respuesta.
+- **El aviso al modelo es una sugerencia.** `session.synthetic` entrega el mensaje, pero el modelo
+  puede ignorarlo; por eso existe también el cambio de modelo, y por eso el presupuesto por sesión es
+  limitado.
+- **La cuota leída de cabeceras es lo que el proveedor dijo, cuando lo dijo.** Un proveedor que no
+  envía esas cabeceras queda «desconocido»; el router no inventa un cero. Y un TPM real puede ser más
+  alto que la ventana que el proveedor declaró.
+- **La especialidad sólo reordena lo que los tableros ya dicen.** No hay benchmarks por especialidad
+  más allá de esos tableros, así que la re-ponderación es sobre los mismos datos, no sobre datos
+  nuevos. Un modelo sin tableros de la especialidad conserva su puntuación general.
+- **El reparto de subagentes por conversación sólo actúa al empezar el turno de la hija.** No
+  rebalancea conversaciones en marcha.
+- **`freeTier` fusiona con los valores por defecto.** Quien quiera restringir debe usar
+  `allowProviders`; está documentado, pero sigue siendo una sorpresa para quien no lo lee.
+- **No se ha probado contra la instalación estable**, y el e2e antiguo (`e2e-failover.sh`) necesita
+  red y modelos reales de Zen, así que no se ejecutó.
+- **El e2e con proveedores simulados tarda unos minutos**, porque su primera ejecución refresca el
+  ranking y descarga los leaderboards. No realiza peticiones de IA, pero sí esa descarga.
+- `npm run lint:sh` sigue sin ejecutarse: `shellcheck` no está instalado en este entorno (los scripts
+  pasan `sh -n` y los e2e se ejecutan de verdad).
+
+---
+
+## 9. Pendiente
+
+- **Probar el plugin dentro de opencode con subagentes reales.** El reparto por conversación está
+  cubierto por pruebas unitarias y de plugin con contexto simulado; falta la carrera real con dos
+  subagentes en paralelo, que no se puede provocar sin un modelo que los lance.
+- **Cuotas diarias acumuladas por proveedor.** Las cabeceras dan la ventana actual; no hay forma de
+  saber el consumo del día salvo llevando la cuenta uno mismo, y eso es una estimación, no un dato.
+- **Calidad de respuesta.** Las métricas miden funcionamiento, no bondad: no hay señal de contenido.
+- **`npm run test:coverage`** no se ha ejecutado (no es un fallo: no estaba en el alcance).
+- **Los e2e dependen de la red** para el refresco del ranking y los leaderboards. Sin red, la primera
+  ejecución de `e2e-quota.sh` y `e2e-timing.sh` no encuentra modelos libres y falla con un mensaje
+  claro.
