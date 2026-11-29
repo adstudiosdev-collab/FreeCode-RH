@@ -80,3 +80,36 @@ export function roleOf(roles: Record<string, string>, id: string) {
 export function agentOptions(cfg: { agents: AgentConfig }): AssignmentOptions {
   return { spreadProviders: cfg.agents.spreadProviders, maxPerProvider: cfg.agents.maxPerProvider }
 }
+
+// The model a subagent child gets when its turn starts, so the children of one conversation do not
+// all draw on the same provider. This is the spread, done per conversation instead of per role: the
+// siblings that matter are the ones running *now*, which is something a role-level assignment
+// cannot know.
+//
+// The candidates are in ranking order, best first. The child gets the best of them whose provider
+// is not the parent's and not already carrying one of its siblings; when the spread is impossible
+// (one provider, or one candidate) it gets the best candidate anyway — a model of its own is still
+// better than its parent's, which is what inheriting means here.
+export interface SiblingSpread {
+  // The parent's model, so the child does not simply share it.
+  parent?: string | undefined
+  // The models this conversation's other children are already running.
+  siblings?: readonly string[] | undefined
+  // What may not be used at all, whatever the spread says.
+  exclude?: readonly string[] | undefined
+}
+
+export function spreadSibling(candidates: readonly string[], opts: SiblingSpread = {}): string | undefined {
+  const exclude = new Set(opts.exclude ?? [])
+  const busy = new Set<string>()
+  for (const id of [opts.parent, ...(opts.siblings ?? [])]) {
+    if (id === undefined) continue
+    exclude.add(id)
+    busy.add(split(id).providerID)
+  }
+  const pool = candidates.filter((id) => !exclude.has(id))
+  if (!pool.length) return undefined
+  // A provider nothing else in this conversation is on, first choice among them.
+  const fresh = pool.find((id) => !busy.has(split(id).providerID))
+  return fresh ?? pool[0]
+}

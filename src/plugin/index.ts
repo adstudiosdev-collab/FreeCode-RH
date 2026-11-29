@@ -12,7 +12,7 @@ import {
   largestWindow,
 } from "../tokens.mts"
 import type { Learned } from "../tokens.mts"
-import { assignAgents, agentOptions, agentId, isSubagent, hasModel, roleOf } from "../agents.mts"
+import { assignAgents, agentOptions, agentId, isSubagent, hasModel, roleOf, spreadSibling } from "../agents.mts"
 import type { AgentLike } from "../agents.mts"
 import { mayStart, pruneInflight } from "../autonomy.mts"
 import { specialtyScore, useSpecialty, weightsFor } from "../specialty.mts"
@@ -1324,6 +1324,8 @@ const plugin = {
     // router's overhead. Only the part of the child's run that falls inside the parent's own turn
     // is credited, so a minute the two spent apart is never counted twice.
     const childRuns = new Map<string, { parentID: string; at: number }>()
+    // What each running child is on, so its siblings can be spread away from it.
+    const childModels = new Map<string, string>()
 
     // What a child's run cost the parent: the overlap of the child's run with the parent's turn.
     // A child that ran outside any parent turn cost the parent nothing to wait for.
@@ -1339,7 +1341,50 @@ const plugin = {
       const run = childRuns.get(sid)
       if (!run) return
       childRuns.delete(sid)
+      childModels.delete(sid)
       timing.childRan(run.parentID, childWait(run, Date.now()))
+    }
+
+    // What this conversation's other children are running: the siblings that matter are the ones
+    // whose turn is open now. A child that has finished no longer holds a provider.
+    const siblingModels = (parentID: string, butNot: string) => {
+      const out = new Array<string>()
+      for (const [child, run] of childRuns) {
+        if (child === butNot || run.parentID !== parentID) continue
+        const model = childModels.get(child)
+        if (model) out.push(model)
+      }
+      return out
+    }
+
+    // Give a child that inherited its parent's model one of its own, from a provider nothing else
+    // in the conversation is on. Only a session the router already owns is touched: one on a model
+    // of the user's own keeps it, exactly as a session of its own would.
+    async function spreadChild(sid: string, own: SessionLike) {
+      if (!cfg.agents.enabled) return
+      const run = childRuns.get(sid)
+      if (!run) return
+      const current = own.model ? idOf(own.model) : undefined
+      // Already one of the router's free models: it was given one, so there is nothing to spread.
+      const { ids } = await candidates("general")
+      if (current !== undefined && ids.includes(current)) {
+        childModels.set(sid, current)
+        return
+      }
+      // The parent's model, so the child does not simply keep sharing it. A model the user chose
+      // is never taken over: the child keeps what it inherited rather than being moved onto a
+      // different model of the user's choosing.
+      const parent = await sessions.info(run.parentID).catch(() => undefined)
+      const parentModel = parent?.model ? idOf(parent.model) : undefined
+      const to = spreadSibling(ids, {
+        parent: parentModel,
+        siblings: siblingModels(run.parentID, sid),
+        exclude: parentModel === undefined ? [] : [parentModel],
+      })
+      if (!to || to === current) return
+      await sessions.switchTo(sid, to, own, "general")
+      childModels.set(sid, to)
+      log(`subagent ${sid}: spread to ${to}${current ? ` (was ${current})` : ""}`)
     }
 
     const events = new AbortController()
@@ -1365,7 +1410,14 @@ const plugin = {
               // makes its run the parent's wait rather than the parent's work.
               if (!childRuns.has(sid)) {
                 const own = await sessions.info(sid).catch(() => undefined)
-                if (own?.parentID) childRuns.set(sid, { parentID: own.parentID, at: Date.now() })
+                if (own?.parentID) {
+                  childRuns.set(sid, { parentID: own.parentID, at: Date.now() })
+                  // A subagent child that runs its parent's model draws on the parent's quota. Its
+                  // siblings are the ones running in this conversation now, so the spread is per
+                  // conversation rather than per role: only a session the router already owns is
+                  // touched, and only once, when its turn begins.
+                  await spreadChild(sid, own).catch((e) => log(`WARN subagent spread failed for ${sid}: ${errorText(e).slice(0, 160)}`))
+                }
               }
             }
             else if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(ev.type)) {

@@ -1,7 +1,7 @@
 // Which model each subagent runs on: they inherit the parent's model otherwise, and share its quota.
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { assignAgents, agentId, isSubagent, hasModel, roleOf, agentOptions } from "../src/agents.mts"
+import { assignAgents, agentId, isSubagent, hasModel, roleOf, agentOptions, spreadSibling } from "../src/agents.mts"
 import type { AgentLike } from "../src/agents.mts"
 import { DEFAULT_CONFIG, mergeConfig } from "../src/lib.mts"
 
@@ -64,4 +64,32 @@ test("the config's agent section decides how the roles are spread", () => {
   assert.equal(roleOf(cfg.agents.roles, "general"), "research")
   assert.equal(roleOf(cfg.agents.roles, "mine"), "review")
   assert.equal(roleOf(cfg.agents.roles, "nobody"), undefined)
+})
+// The spread, per conversation: the children running now are the ones that matter, not the roles.
+test("a child gets a model its parent and its running siblings are not on", () => {
+  const candidates = ["opencode/a-free", "groq/b-free", "cerebras/c-free", "nvidia/d-free"]
+  // The parent is on opencode/a-free: the child gets the best model whose provider is another one.
+  assert.equal(spreadSibling(candidates, { parent: "opencode/a-free" }), "groq/b-free",
+    "another provider, still the best of what is left")
+  // Two children already took groq/b-free and cerebras/c-free: the next one takes the fresh one.
+  assert.equal(spreadSibling(candidates, { parent: "opencode/a-free", siblings: ["groq/b-free", "cerebras/c-free"] }), "nvidia/d-free")
+  // The parent's model is never handed to the child, even when it is the only one.
+  assert.equal(spreadSibling(["opencode/a-free", "opencode/b-free"], { parent: "opencode/a-free" }), "opencode/b-free")
+})
+
+test("when the spread is impossible the child still gets a model of its own", () => {
+  // One provider only: the child takes the best candidate anyway rather than sharing the parent's.
+  assert.equal(spreadSibling(["opencode/a-free", "opencode/b-free"], { parent: "opencode/z-other" }), "opencode/a-free",
+    "its own, not its parent's, even when every candidate shares one provider")
+  // And the parent's is still never chosen.
+  assert.equal(spreadSibling(["opencode/a-free"], { parent: "opencode/a-free" }), undefined,
+    "nothing left to give it, so it inherits as before")
+})
+
+test("an excluded candidate is not used, whatever the spread says", () => {
+  const candidates = ["opencode/a-free", "opencode/b-free"]
+  assert.equal(spreadSibling(candidates, { parent: "opencode/c-parent", exclude: ["opencode/a-free"] }), "opencode/b-free")
+  assert.equal(spreadSibling(candidates, { exclude: ["opencode/a-free", "opencode/b-free"] }), undefined,
+    "everything excluded: the child keeps what it has")
+  assert.equal(spreadSibling([], { parent: "opencode/x" }), undefined, "no candidates at all")
 })

@@ -207,8 +207,26 @@ modelo) según el tipo de trabajo:
   señales de dificultad.
 - Se aplica en **todos los modos** que reordenan (no sólo `adaptive`): con `free/auto` incluido, que
   es el que más se usa. Sin especialidad fiable, el orden es exactamente el del ranking.
-- Verificado con dos pruebas depunidad: mismo ranking, tareas distintas → modelos distintos; y un
-  modelo sintableros de la especialidad conserva su puntuación general (ni premiado ni castigado).
+- Verificado con dos pruebas de unidad: mismo ranking, tareas distintas → modelos distintos; y un
+  modelo sin tableros de la especialidad conserva su puntuación general (ni premiado ni castigado).
+
+### 3.8 Subagentes por conversación (prioridad 4, tercera parte)
+
+`spreadSibling` (en `src/agents.mts`) reparte los modelos de los subagentes **por conversación**, no
+por rol: los hermanos que importan son los que corren *ahora*.
+
+- Cuando empieza el turno de una sesión hija, si hereda el modelo de su padre recibe uno de los
+  modelos libres del router cuyo proveedor no es el del padre ni el de ningún hermano en marcha.
+- Si el reparto es imposible (un solo proveedor, un solo candidato) recibe el mejor candidato
+  disponible: un modelo propio sigue siendo mejor que el heredado.
+- **Sólo se toca una sesión que el router ya considera suya**: una hija que ya corre un modelo libre
+  del router se deja como está (no hay nada que repartir) y una sesión en un modelo elegido por el
+  usuario nunca se toma.
+- Se apaga con `agents.enabled: false`; el reparto porroles (`agents.spreadProviders`,
+  `agents.maxPerProvider`) sigue igual para la asignación de roles.
+- Tres pruebas de plugin: la hija recibe modelo de otro proveedor; dos hijas de la misma
+  conversación acaban en proveedores distintos (y ninguno el del padre); una hija que ya tiene modelo
+  libre propio no se toca.
 
 ## 4. Decisiones técnicas
 

@@ -597,6 +597,59 @@ test("a deleted parent or fork source is nobody's pick", async () => {
   assert.match(logText(), /session gone lookup failed: no session gone\n/, "the lookup that failed is logged")
 })
 
+// Subagent children, spread per conversation: the siblings that matter are the ones running now.
+
+// A child that inherits its parent's model is given one of the router's free models, from a
+// provider its parent is not on.
+test("a subagent child that inherited its parent's model gets one of its own", async () => {
+  const p = await start({
+    models: [listed("opencode/a-free"), listed("opencode/b-free"), listed("groq/c-free")],
+    sessions: { parent: {}, child: { parentID: "parent" } },
+  })
+  await p.prompt("parent")
+  await p.emit("session.execution.started", "parent")
+  await p.emit("session.execution.started", "child")
+  await until(() => p.state.get("child")?.model !== undefined, "the child to be given a model")
+  // The parent is on the best opencode model: the child gets the best of another provider.
+  assert.equal(pickOf(p, "child")?.id, "c-free", "another provider, not the parent's")
+  assert.equal(pickOf(p, "child")?.providerID, "groq", "the model is groq's")
+  assert.match(logText(), /subagent child: spread to groq\/c-free/)
+})
+
+// A conversation's second child takes a provider the first one is not on either.
+test("the children of one conversation do not share a provider", async () => {
+  const p = await start({
+    models: [listed("opencode/a-free"), listed("opencode/b-free"), listed("groq/c-free"), listed("cerebras/d-free")],
+    sessions: { parent: {}, child1: { parentID: "parent" }, child2: { parentID: "parent" } },
+  })
+  await p.prompt("parent")
+  await p.emit("session.execution.started", "parent")
+  await p.emit("session.execution.started", "child1")
+  await until(() => p.state.get("child1")?.model !== undefined, "the first child")
+  await p.emit("session.execution.started", "child2")
+  await until(() => p.state.get("child2")?.model !== undefined, "the second child")
+  const first = pickOf(p, "child1")
+  const second = pickOf(p, "child2")
+  assert.ok(first && second && first.providerID !== second.providerID, "two children, two providers")
+  assert.ok(first.providerID !== "opencode" && second.providerID !== "opencode", "and neither the parent's provider")
+})
+
+// A child that already runs one of the router's free models is left alone: it was given one, so
+// there is nothing to spread.
+test("a child that already has a free model of its own is left as it is", async () => {
+  const p = await start({
+    models: [listed("opencode/a-free"), listed("opencode/b-free"), listed("groq/c-free")],
+    sessions: { parent: {}, child: { parentID: "parent", model: ref("opencode/b-free") } },
+  })
+  await p.prompt("parent")
+  await p.emit("session.execution.started", "parent")
+  await p.emit("session.execution.started", "child")
+  await settle()
+  assert.deepEqual(p.calls.switches.map((s) => `${s.sessionID}:${s.model.providerID}/${s.model.id}`), ["parent:opencode/a-free"]
+    , "only the parent was picked: the child keeps the model it already has")
+  assert.doesNotMatch(logText(), /subagent child: spread/)
+})
+
 test("a retry waits for the one before it on the session, but not for longer than 30 seconds", async (t) => {
   mock.timers.enable({ apis: ["setTimeout"] })
   t.after(() => mock.timers.reset())
