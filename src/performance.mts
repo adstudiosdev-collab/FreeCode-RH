@@ -32,6 +32,9 @@ export interface PerformanceEvent {
   inferenceMs?: number | undefined
   // The time the tools took.
   toolMs?: number | undefined
+  // The time the turn spent on the router's own work: waits, retries, compaction and the
+  // subagent children that ran while this session was idle. Neither the model's nor the tools'.
+  overheadMs?: number | undefined
   // How many model steps the turn had.
   steps?: number | undefined
   // How hard the task was, when the router knew.
@@ -65,6 +68,8 @@ export interface ModelMetrics {
   durations: number[]
   inference: number[]
   tool: number[]
+  // The router's own time in the turns that went well.
+  overhead: number[]
   // Successes per difficulty: simple, medium, complex.
   byDifficulty: Record<string, { success: number; failure: number }>
   bySpecialty: Record<string, { success: number; failure: number }>
@@ -79,6 +84,7 @@ const empty = (): ModelMetrics => ({
   durations: [],
   inference: [],
   tool: [],
+  overhead: [],
   byDifficulty: {},
   bySpecialty: {},
 })
@@ -102,6 +108,7 @@ export function loadPerformance() {
           if (typeof e.durationMs === "number") m.durations.push(e.durationMs)
           if (typeof e.inferenceMs === "number") m.inference.push(e.inferenceMs)
           if (typeof e.toolMs === "number") m.tool.push(e.toolMs)
+          if (typeof e.overheadMs === "number") m.overhead.push(e.overheadMs)
         }
 
         if (e.outcome === "failure") m.failure++

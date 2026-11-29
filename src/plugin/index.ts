@@ -14,6 +14,8 @@ import {
 import type { Learned } from "../tokens.mts"
 import { assignAgents, agentOptions, agentId, isSubagent, hasModel, roleOf } from "../agents.mts"
 import type { AgentLike } from "../agents.mts"
+import { mayStart, pruneInflight } from "../autonomy.mts"
+import type { Inflight } from "../autonomy.mts"
 
 type RouteMode = "general" | "nixbench" | "quality" | "efficient" | "adaptive"
 
@@ -151,6 +153,8 @@ interface Turn {
   // How hard the work was classified as, turn after turn: a session's work never gets easier.
   previous?: Difficulty | undefined
   specialty?: string | undefined
+  // When this turn started, for measuring what it waited on.
+  at?: number | undefined
   // How often a model failed on this execution.
   failures: number
   activeModel?: string | undefined
@@ -402,7 +406,7 @@ function createTurnBook(): TurnBook {
     // Each execution, a queued one included, gets a fresh switch budget.
     begin: (sid) => {
       const t = of(sid)
-      Object.assign(t, { busy: true, switches: 0, attemptAtSwitch: 1 })
+      Object.assign(t, { busy: true, switches: 0, attemptAtSwitch: 1, at: Date.now() })
       t.left.clear()
     },
     drop: (sid) => void turns.delete(sid),
@@ -496,7 +500,7 @@ function createSessions(ctx: RouterContext, chooser: Chooser, candidates: (mode?
 type Sessions = ReturnType<typeof createSessions>
 
 // How big each session is, and when it was last compacted.
-function createSizes(ctx: RouterContext, cfg: Config) {
+function createSizes(ctx: RouterContext, cfg: Config, onCompact?: (sid: string, ms: number) => void) {
   const sizes = new Map<string, { tokens: number; messages: number; at: number }>()
   const compactedAt = new Map<string, number>()
 
@@ -525,8 +529,12 @@ function createSizes(ctx: RouterContext, cfg: Config) {
     const last = compactedAt.get(sid) ?? 0
     if (Date.now() - last < cfg.compact.cooldownMinutes * 60e3) return false
     compactedAt.set(sid, Date.now())
+    const asked = Date.now()
     try {
       await ctx.session.compact({ sessionID: sid })
+      // The router asked, so the request it costs is the router's own overhead: the model's time
+      // is measured on the session's own requests, and this one is not the session's work.
+      onCompact?.(sid, Date.now() - asked)
       log(`compact ${sid}: ${why}`)
       return true
     } catch (e) {
@@ -641,38 +649,171 @@ function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
 }
 
 // A model's own time, kept apart from the time its tools take. A provider request is in flight
-// from the moment opencode sends it to the moment its answer arrives, and nothing a tool does
+// from the moment opencode sends it to the moment its answer is complete, and nothing a tool does
 // happens in between; whatever is left of a turn was the tools.
+//
+// "Complete" is not "headers": opencode's `http.response` hook fires when the response *headers*
+// arrive, which for a streamed answer is most of the way through the model's own time. Verified
+// against a slow local stream: the hook fired ~60 ms after the request went out while the body
+// kept arriving for another second. Stopping the clock there would call a slow model fast and
+// misroute every later choice.
+//
+// The body itself is NOT read. Reading `e.response.body` consumes the stream opencode still needs:
+// verified experimentally — a plugin that read it locked the stream, opencode reported
+// `ERR_INVALID_STATE: ReadableStream is locked`, retried the request repeatedly and never produced
+// an answer. So the clock is stopped from the outside instead: opencode announces the end of a
+// step's generation (`session.step.streamed`) with the turn's own events, and a request still open
+// when its turn ends is settled then with what it had cost.
 function createTiming() {
-  const inflight = new Map<Request, { sid: string; at: number; kind?: string | undefined }>()
+  const inflight = new Map<Request, InflightRequest>()
   const total = new Map<string, number>()
+  // The turn's phases that are not the model and not the tools. Kept per session and settled when
+  // the turn ends, exactly like the model's own time.
+  //
+  // `waiting`  — the session sat idle while the router waited for something it does not measure
+  //              elsewhere: an auxiliary call, a background job, a lock. The time between a
+  //              request going out and the answer coming back is already counted above, so this
+  //              is only what happens in between requests.
+  // `retries`  — the delay opencode would have imposed before retrying, spent while the router
+  //              was deciding. A provider that answers after its own wait is slow, not the model.
+  // `compacting` — the compaction the router asked for: it costs one model request on the next
+  //              step boundary, and that request is not this session's work.
+  // `children` — the part of a subagent child session's run that fell inside this (parent)
+  //              session's own turn: the turn waited on the child, its model did not run.
+  const waiting = new Map<string, number>()
+  const retries = new Map<string, number>()
+  const compacting = new Map<string, number>()
+  const children = new Map<string, number>()
 
-  const started = (e: SessionHttpRequest) => {
-    if (!e.sessionID) return
-    inflight.set(e.request, { sid: e.sessionID, at: Date.now(), kind: e.kind })
+  // Add time to a phase, creating it if this is the first contribution.
+  const add = (map: Map<string, number>, sid: string, ms: number) => {
+    if (!sid || !Number.isFinite(ms) || ms <= 0) return
+    map.set(sid, (map.get(sid) ?? 0) + ms)
   }
 
-  // The model's own time, since it started on this session. Titles, summaries and other
-  // auxiliary requests are left out: they are not the session's work.
+  // An answer that has not been counted yet. It is counted at most once: when the step says its
+  // generation is over, or when its turn ends if that never comes.
+  interface Count { sid: string; at: number; counted: boolean }
+
+  // A request in flight, and where it came from. It is a `Count` not yet counted: it moves whole
+  // from "sent" to "waiting for the step to say it is done", so the two maps share one shape.
+  interface InflightRequest extends Count { kind?: string | undefined }
+
+  // The answers whose generation was still running. They are counted the moment opencode says the
+  // step is done streaming; one whose turn ends first is counted then, with what it had cost by
+  // then. Both paths mark the record, so an answer is never counted twice.
+  const streaming = new Map<string, Count[]>()
+
+  const count = (rec: Count, now = Date.now()) => {
+    if (rec.counted) return
+    rec.counted = true
+    // A measured answer is at least a millisecond deep: dropping the fastest one as if it had
+    // never been measured would lose exactly the sample a fast model is made of.
+    const took = Math.max(1, now - rec.at)
+    total.set(rec.sid, (total.get(rec.sid) ?? 0) + took)
+  }
+
+  // The model's own time, since it started on this session. Titles, summaries and other auxiliary
+  // requests are left out: they are not the session's work. Only the start of a request is
+  // recorded here; the clock is stopped by `streamed` below, when the answer is complete.
+  const started = (e: SessionHttpRequest) => {
+    if (!e.sessionID) return
+    if (e.kind !== undefined && e.kind !== "primary") return
+    inflight.set(e.request, { sid: e.sessionID, at: Date.now(), kind: e.kind, counted: false })
+  }
+
+  // The answer's headers arrived. That is NOT the end of it: the body is still being generated, and
+  // reading it would break opencode, so the record simply moves to "waiting for the step to say
+  // it is done". A response with no body at all (204/205/304, or a provider that answers whole)
+  // is complete right here.
   const answered = (e: SessionHttpResponse) => {
     const began = inflight.get(e.request)
     inflight.delete(e.request)
-    if (!began || began.kind !== undefined && began.kind !== "primary") return
-    total.set(began.sid, (total.get(began.sid) ?? 0) + Math.max(0, Date.now() - began.at))
+    if (!began) return
+    if (!e.response?.body) {
+      count(began)
+      return
+    }
+    streaming.set(began.sid, [...(streaming.get(began.sid) ?? []), began])
+  }
+
+  // The step's generation is over: everything it had in flight is complete now. This is the signal
+  // that replaces reading the body, and it arrives before any tool runs, so tool time is never
+  // counted as the model's.
+  const streamed = (sid: string, now = Date.now()) => {
+    const open = streaming.get(sid)
+    if (!open) return
+    for (const rec of open) count(rec, now)
+    streaming.delete(sid)
+  }
+
+  // Settle the answers of a session whose generation never said it was done (a stream that broke, a
+  // step that failed): the turn is over, so the time the answer had cost by now is the model's own
+  // time it gets. Without this a turn could stay open and leak time into the next one.
+  const settleOpen = (sid: string, now = Date.now()) => {
+    const open = inflight.size ? [...inflight.values()].filter((r) => r.sid === sid) : []
+    for (const rec of open) count(rec, now)
+    for (const [req, rec] of [...inflight]) if (rec.sid === sid) inflight.delete(req)
+    const streamingOpen = streaming.get(sid)
+    if (streamingOpen) {
+      for (const rec of streamingOpen) count(rec, now)
+      streaming.delete(sid)
+    }
   }
 
   // The model's time so far, and the time its tools took, for the turn that is ending.
+  //
+  // A turn is not only model and tools. Between the two sits the router's own work: the retries it
+  // waited out, the compaction it asked for, the time a subagent child session ran while the
+  // parent was idle. Those are kept apart so a turn is never blamed on a slow model for time the
+  // model was not even running.
   const split = (sid: string, startedAt: number | undefined, now = Date.now()) => {
+    // An answer still streaming when its turn ends counts what its body had cost by now.
+    settleOpen(sid, now)
     const inference = total.get(sid) ?? 0
     total.delete(sid)
     const turn = startedAt === undefined ? undefined : now - startedAt
-    const tool = turn === undefined || inference <= 0 ? undefined : Math.max(0, turn - inference)
-    return { turn, inference, tool }
+    // Everything that is neither the model nor the router's own overhead is the tools'.
+    const overhead = (waiting.get(sid) ?? 0) + (retries.get(sid) ?? 0) + (compacting.get(sid) ?? 0) + (children.get(sid) ?? 0)
+    waiting.delete(sid)
+    retries.delete(sid)
+    compacting.delete(sid)
+    children.delete(sid)
+    const tool = turn === undefined || inference <= 0 ? undefined : Math.max(0, turn - inference - overhead)
+    return { turn, inference, tool, overhead }
   }
 
-  const forget = (sid: string) => total.delete(sid)
+  const forget = (sid: string) => {
+    // A forgotten turn's unfinished answers go with it: nobody will ask for their time, and a
+    // generation that never announced itself must not add time to a session that has been let go.
+    for (const [req, rec] of [...inflight]) if (rec.sid === sid) inflight.delete(req)
+    const open = streaming.get(sid)
+    if (open) {
+      for (const rec of open) rec.counted = true
+      streaming.delete(sid)
+    }
+    for (const m of [waiting, retries, compacting, children]) m.delete(sid)
+    total.delete(sid)
+  }
 
-  return { started, answered, split, forget }
+  return {
+    started,
+    answered,
+    split,
+    forget,
+    // The step said its generation is over: what the session had in flight is complete.
+    streamed,
+    // A turn that ended without the step saying so: settle what was in flight anyway.
+    settleOpen,
+    // Time the session spent waiting on something that is neither the model nor the tools.
+    waited: (sid: string, ms: number) => add(waiting, sid, ms),
+    // The retry delay a provider imposed, spent while the router was deciding.
+    retried: (sid: string, ms: number) => add(retries, sid, ms),
+    // The compaction the router asked for: one model request on the next step boundary.
+    compacted: (sid: string, ms: number) => add(compacting, sid, ms),
+    // The time a subagent child session ran while this (parent) session was idle.
+    childRan: (sid: string, ms: number) => add(children, sid, ms),
+  }
 }
 
 function createRouter(cfg: Config, turns: TurnBook, chooser: Chooser, sessions: Sessions, sizes: Sizes, record: (id: string, accepted?: number, rejected?: number) => void) {
@@ -893,11 +1034,13 @@ const plugin = {
       saveLearned(learned)
     }
 
-    const sizes = createSizes(ctx, cfg)
+    // The clock is created before the sizes it is reported to: compaction asks it, and it asks
+    // nothing of its own.
+    const timing = createTiming()
+    const sizes = createSizes(ctx, cfg, timing.compacted)
     const candidates = createCandidates(ctx, cfg)
     const chooser = createChooser(candidates, cfg, limits)
     const turns = createTurnBook()
-    const timing = createTiming()
     const sessions = createSessions(ctx, chooser, candidates)
     const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, sessions, sizes, record)
     const subagents = createSubagents(ctx, cfg, candidates)
@@ -907,6 +1050,22 @@ const plugin = {
       void maybeRefresh(cfg, ctx).catch(() => {})
     }, 5 * 60e3))
 
+    // The router's own background work never runs twice of the same kind: one refresh at a time,
+    // and an entry that outlived its budget is dropped so the list cannot grow. A second parallel
+    // run of the same work is the duplication this router exists to avoid.
+    const jobs: Inflight[] = []
+    const backgroundJob = (what: string, run: () => Promise<unknown>) => {
+      const live = pruneInflight(jobs)
+      jobs.length = 0
+      jobs.push(...live)
+      if (!mayStart(jobs, what)) return
+      jobs.push({ what, since: Date.now() })
+      void run().finally(() => {
+        const at = jobs.findIndex((f) => f.what === what)
+        if (at >= 0) jobs.splice(at, 1)
+      })
+    }
+
     // Subagents get their own models; a failed assignment is only logged.
     if (subagents) {
       try {
@@ -915,7 +1074,7 @@ const plugin = {
         log(`WARN subagent models not read: ${errorText(e).slice(0, 160)}`)
       }
       timers.push(setInterval(() => {
-        void subagents.refresh("timer").catch(() => {})
+        backgroundJob("subagent assignment refresh", () => subagents.refresh("timer"))
       }, Math.max(1, cfg.agents.refreshMinutes) * 60e3))
     }
     for (const t of timers) t.unref()
@@ -923,6 +1082,10 @@ const plugin = {
     const registrations = [
       await ctx.session.hook("prompt", (e) => guarded("prompt", e.sessionID, () => onPrompt(e))),
       await ctx.session.hook("retry", async (e) => {
+        // The wait opencode imposes before this retry is the provider's, not the model's and not a
+        // tool's: it is recorded as the router's overhead, so a provider that answers only after
+        // its own wait is not later read as a slow model.
+        if (e.decision.retry) timing.retried(e.sessionID, e.decision.delay)
         const t = turns.of(e.sessionID)
         const run = after(t.chain).then(() => guarded("retry", e.sessionID, () => onRetry(e)))
         t.chain = run
@@ -941,6 +1104,29 @@ const plugin = {
 
     // Whether a turn is running comes from events. If the stream ends, every session falls back to
     // "not busy" and the next prompt starts a fresh turn.
+    // A subagent child session runs its own model. A parent whose turn waits for one is not running
+    // its own model: that wait is neither the parent's model time nor its tools', it is the
+    // router's overhead. Only the part of the child's run that falls inside the parent's own turn
+    // is credited, so a minute the two spent apart is never counted twice.
+    const childRuns = new Map<string, { parentID: string; at: number }>()
+
+    // What a child's run cost the parent: the overlap of the child's run with the parent's turn.
+    // A child that ran outside any parent turn cost the parent nothing to wait for.
+    const childWait = (run: { parentID: string; at: number }, endedAt: number) => {
+      const parent = turns.of(run.parentID)
+      if (!parent.busy || parent.at === undefined) return 0
+      const from = Math.max(run.at, parent.at)
+      return Math.max(0, Math.min(endedAt, Date.now()) - from)
+    }
+
+    // A child's run is over: what the parent waited is settled, once.
+    const settleChild = (sid: string) => {
+      const run = childRuns.get(sid)
+      if (!run) return
+      childRuns.delete(sid)
+      timing.childRan(run.parentID, childWait(run, Date.now()))
+    }
+
     const events = new AbortController()
     void (async () => {
       try {
@@ -952,8 +1138,19 @@ const plugin = {
               turns.drop(sid)
               sizes.forget(sid)
               timing.forget(sid)
+              // A gone session is nobody's child anymore, and nobody's parent.
+              childRuns.delete(sid)
+              for (const [child, run] of [...childRuns]) if (run.parentID === sid) childRuns.delete(child)
             }
-            else if (ev.type === "session.execution.started") turns.begin(sid)
+            else if (ev.type === "session.execution.started") {
+              turns.begin(sid)
+              // A child session, remembered with the parent opencode reported for it: only that
+              // makes its run the parent's wait rather than the parent's work.
+              if (!childRuns.has(sid)) {
+                const own = await sessions.info(sid).catch(() => undefined)
+                if (own?.parentID) childRuns.set(sid, { parentID: own.parentID, at: Date.now() })
+              }
+            }
             else if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(ev.type)) {
               const t = turns.of(sid)
               const outcome = ev.type.endsWith(".succeeded")
@@ -964,14 +1161,16 @@ const plugin = {
 
               if (t.activeModel && outcome) {
                 // The whole turn, the model's own time and the tools' time are kept apart: a
-                // fast model buried in slow tools is not a slow model.
-                const { turn, inference, tool } = timing.split(sid, t.modelStartedAt)
+                // fast model buried in slow tools is not a slow model. So is the router's own
+                // overhead, so a slow provider decision never reads as a slow model either.
+                const { turn, inference, tool, overhead } = timing.split(sid, t.modelStartedAt)
                 recordPerformance({
                   model: t.activeModel,
                   outcome,
                   durationMs: turn,
                   inferenceMs: inference > 0 ? inference : undefined,
                   toolMs: tool,
+                  overheadMs: overhead > 0 ? overhead : undefined,
                   difficulty: t.difficulty,
                   specialty: t.specialty,
                 })
@@ -980,10 +1179,21 @@ const plugin = {
               t.activeModel = undefined
               t.modelStartedAt = undefined
               t.busy = false
+              t.at = undefined
+              // This session's run as somebody's child is settled here: the parent's turn is
+              // credited only with what it waited inside its own time.
+              settleChild(sid)
             }
             else if (ev.type === "session.idle") {
               turns.of(sid).busy = false
+              settleChild(sid)
             }
+            // The step's generation is over: whatever request this session had in flight is
+            // complete, so its time is counted now, before any tool of that step runs.
+            else if (ev.type === "session.step.streamed") timing.streamed(sid)
+            // A step that never finished streaming still cost the model its time: it is settled
+            // here rather than left to be counted against whatever comes next.
+            else if (ev.type === "session.step.failed") timing.settleOpen(sid)
           } catch (e) {
             // Never the event itself: it can carry prompts and provider errors.
             log(`event ${ev.type} failed: ${errorText(e).slice(0, 200)}`)

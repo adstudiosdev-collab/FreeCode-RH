@@ -73,9 +73,50 @@ Opencode del host: v2.4.2. Plugin SDK instalado para tipos: `@opencode/plugin` 2
 - Hallazgo: `templates/free.jsonc` sólo declara `auto` y `nix`; la instalación estable sí
   tiene `quality`, `efficient`, `adaptive`. A corregir en la plantilla.
 
-## 3. Tareas pendientes
+## 3. Segunda etapa (autonomía, eficiencia y validación)
 
-Ver tabla del plan. Etapas 1 y 2 completadas; las restantes en curso.
+Estado: `[~]` en curso. Hallazgos verificados experimentalmente antes de tocar código (nunca
+tomados de la documentación).
+
+### 3.1 Verificado sobre opencode 2.4.2 real (sondeo de la sesión anterior)
+
+| # | Comprobación | Resultado | Evidencia |
+|---|---|---|---|
+| V1 | ¿Existe `ctx.session.background` en el contexto de plugin 2.4.2? | **NO** | sondeo en vivo: `session keys: command,compact,context,create,generate,get,hook,instructions,interrupt,list,move,prompt,remove,switchAgent,switchModel,synthetic,update,wait`; coincide con `SessionDomain = Pick<SessionApi, …>` de `@opencode/plugin` 2.0.32 |
+| V2 | ¿Existe `ctx.session.stats`? | **NO** | el mismo sondeo. La información previa del proyecto («`ctx.session.stats` está declarado en el contexto») era incorrecta y queda corregida aquí |
+| V3 | ¿Existe `ctx.shell.create`? | **NO**: `ctx.shell` sólo tiene `hook` | sondeo: `ctx.shell keys: hook` |
+| V4 | ¿`http.response` mide la respuesta completa? | **NO: sólo hasta las cabeceras HTTP** | proveedor local que transmite 61 fragmentos × 150 ms: cabeceras a los 121 ms, cuerpo completo a los 1084 ms |
+| V5 | ¿Qué claves de cuota llegan por HTTP? | `x-ratelimit-remaining-requests`, `x-ratelimit-remaining-tokens`, `x-ratelimit-reset-requests` | cabeceras reales capturadas por el sondeo: fuente de cuota disponible y fiable |
+| V6 | ¿Qué provoca el botón «Mover a segundo plano»? | La herramienta `shell` corre en primer plano con **timeout de 120 s por defecto**; al vencer (o con `ctrl+b`) el trabajo pasa a background | constante `xD=120000` y la rama `jobs.block(…) → r.background(…)` del binario. **No son permisos, ni Code Mode, ni subagentes, ni este plugin** |
+| V7 | ¿Puede un plugin mover a background él mismo? | **NO** | V1 + V3: sólo el SDK HTTP (`POST /api/session/:sessionID/background`) o el TUI |
+
+### 3.2 Verificado en esta etapa
+
+| # | Comprobación | Resultado | Evidencia |
+|---|---|---|---|
+| V8 | ¿Puede el plugin leer el cuerpo de la respuesta en `http.response`? | **NO: rompe el stream** | variante A (lee `body.getReader()` hasta el final): opencode responde `ERR_INVALID_STATE: ReadableStream is locked`, reintenta 6 veces y **no produce ninguna respuesta** (exit 124). Variante B (no toca el cuerpo): 24 fragmentos entregados, exit 0. **La implementación pendiente de la sesión anterior estaba rota y se ha sustituido** |
+| V9 | ¿Qué evento marca el fin de la generación del modelo? | **`session.step.streamed`**, y llega **antes** de que corran las herramientas | `http.request +4413` → `http.response headers +4463` → `session.step.started +4497` → `session.tool.called +4548` → **`session.step.streamed +4549`** → `session.tool.success +4877` → `session.step.ended +4877` (ms desde el arranque del plugin) |
+| V10 | ¿`session.synthetic` funciona desde un plugin? | **SÍ** | `synthetic ok: {"id":"msg_…","type":"synthetic",…}` y la ejecución continuó sin errores |
+| V11 | ¿Qué eventos llevan argumentos y resultado de una herramienta? | `session.tool.called` (`input`) y `session.tool.success` (`content`), ambos con `sessionID` | verificado con una llamada real a la herramienta `shell` |
+| V12 | ¿La medición corregida funciona de extremo a extremo? | **SÍ** | `scripts/e2e-timing.sh`: `ok inference 878ms covers the whole 782ms generation, not just the headers` |
+| V13 | ¿Qué causó el bucle de ~44 llamadas repetidas de la sesión anterior? | **el modelo**, no el router ni las herramientas | la sesión `ses_ddb61b491ffe3P0IJzQ924bCLw` tiene 29 llamadas idénticas (`grep -c PROBE …`) con resultado idéntico (`"0\n"`) en 40 s, más 31 de `cat …; git status …` y 27 de `grep -E '^## \|'`. **Nunca se compactó** (`time_compacting` vacío), el modelo no cambió ni una vez (todas las respuestas de `nvidia/stepfun-ai/step-5-preview`) y no hubo ningún error: cada resultado se entregó correctamente al modelo |
+
+### 3.3 Consecuencias para el diseño
+
+- La tarea 1 («aprovechar la ejecución nativa en segundo plano») **no se puede resolver desde el
+  plugin**: no hay API de plugin para crear shells de fondo ni para mover herramientas a background
+  (V1, V3, V7). Lo honesto es (a) no bloquear nunca un hook con trabajo largo, (b) documentar al
+  agente que use `background: true` en la herramienta `shell`, y (c) no introducir en el router
+  esperas que requieran intervención manual.
+- La cuota (tarea 3) se construirá sobre **cabeceras `x-ratelimit-*` + consumo propio acumulado**
+  (V5), no sobre `session.stats` (V2).
+- Las estadísticas se miden hasta que opencode dice que la generación acabó (V9), **sin tocar el
+  cuerpo** (V8), y separan inferencia, herramientas, reintentos, compactación y espera de subagentes
+  como fases distintas.
+- La detección de bucles (tarea 2) se apoya en `session.tool.called` / `session.tool.success`
+  (V11) con hashes locales de argumentos y resultados, y puede avisar al modelo con
+  `session.synthetic` (V10) o cambiar de modelo, nunca aprobando permisos.
+- Punto de restauración local: tag `restore-20261128` (commit `cbfdad6`), sin credenciales.
 
 ## 4. Decisiones técnicas
 

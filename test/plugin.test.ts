@@ -1076,6 +1076,20 @@ test("the assignment is off when the config says so", async () => {
 // An http request pair: the request opencode sends, and the answer it reads back.
 const exchange = (sid: string, kind = "primary") => ({ sessionID: sid, kind, request: new Request("http://127.0.0.1:9/v1/chat/completions", { method: "POST" }), response: new Response("{}") })
 
+// A streamed answer: opencode hands the response over while its body is still arriving, which is
+// what a provider streaming an answer does. The router must NOT read it (that locks the stream
+// opencode still needs, verified experimentally), so the test asserts it is left intact: a body
+// that is still locked is proof it was never touched.
+function streamingExchange(sid: string, kind = "primary") {
+  const response = new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("data: {}\n\n"))
+      controller.close()
+    },
+  }))
+  return { sessionID: sid, kind, request: new Request("http://127.0.0.1:9/v1/chat/completions", { method: "POST" }), response }
+}
+
 const perfEvents = () => {
   const f = file("performance.jsonl")
   return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []
@@ -1085,16 +1099,20 @@ test("a model's own time is kept apart from the time its tools take", async () =
   const p = await start({ sessions: { s1: {} } })
   await p.prompt("s1")
   await p.emit("session.execution.started", "s1")
-  // Two model requests and one tool in between them: 1000 + 2000 ms of model, 5000 ms of tools.
+  // Two model requests and one tool in between them: the model's own time is the two
+  // generations, and what is left of the turn after both is the tools'.
   const first = exchange("s1")
   await p.hooks["http.request"]?.(first)
   await new Promise((r) => setTimeout(r, 60))
   await p.hooks["http.response"]?.(first)
+  await p.emit("session.step.streamed", "s1")
+  // The tool runs here, after the step said its generation was over.
   await new Promise((r) => setTimeout(r, 60))
   const second = exchange("s1")
   await p.hooks["http.request"]?.(second)
   await new Promise((r) => setTimeout(r, 60))
   await p.hooks["http.response"]?.(second)
+  await p.emit("session.step.streamed", "s1")
   await p.emit("session.execution.succeeded", "s1")
 
   const events = perfEvents().filter((e) => e.model === "opencode/a-free")
@@ -1126,6 +1144,157 @@ test("a summary or title request is not counted as the session's model time", as
   assert.ok(event)
   assert.ok((event.inferenceMs ?? 0) < 100, "the compaction request is not the session's work")
   assert.ok((event.toolMs ?? 0) > 0, "the rest of the turn is")
+})
+
+// The measurement this stage exists for: `http.response` fires when the headers arrive, so the
+// model's own time cannot stop there. The router waits for opencode's own "the step is done
+// streaming" and counts the whole generation; a body that is still arriving is left untouched.
+test("the model's own time runs until the answer is complete, not until its headers", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  const streamed = streamingExchange("s1")
+  await p.hooks["http.request"]?.(streamed)
+  await new Promise((r) => setTimeout(r, 150))
+  // The headers arrive early: that alone must not count as the answer.
+  await p.hooks["http.response"]?.(streamed)
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(streamed.response.body?.locked, false, "the body is left for opencode to read")
+  assert.ok(!perfEvents().length, "nothing is recorded while the answer is still generating")
+  // Generation goes on, and opencode says so when it is over.
+  await new Promise((r) => setTimeout(r, 130))
+  await p.emit("session.step.streamed", "s1")
+  await p.emit("session.execution.succeeded", "s1")
+
+  const event = perfEvents().find((e) => e.model === "opencode/a-free")
+  assert.ok(event, "the turn was recorded")
+  assert.ok((event.inferenceMs ?? 0) >= 280, `the whole generation counts as model time (was ${event.inferenceMs})`)
+  assert.ok((event.inferenceMs ?? 0) < 800, "and nothing beyond it")
+})
+
+// A generation that never says it is done (a broken stream, a step that failed) still cost the
+// model its time: the turn settles it rather than losing the sample or leaking it into the next
+// turn.
+test("a generation that never completes still counts the time the model spent", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  const open = exchange("s1")
+  await p.hooks["http.request"]?.(open)
+  await new Promise((r) => setTimeout(r, 80))
+  await p.hooks["http.response"]?.(open)
+  // No "the step is done streaming" ever comes: the turn ends with the request still open.
+  await new Promise((r) => setTimeout(r, 20))
+  await p.emit("session.execution.succeeded", "s1")
+
+  const event = perfEvents().find((e) => e.model === "opencode/a-free")
+  assert.ok(event, "the turn was recorded even though the generation never finished")
+  assert.ok((event.inferenceMs ?? 0) >= 90, `the time it had cost is kept (was ${event.inferenceMs})`)
+  assert.ok((event.toolMs ?? 0) >= 0, "the rest of the turn is still the tools'")
+})
+
+// Two sessions in flight at once: a subagent child and its parent do not share one clock, and
+// each one's generation is counted on its own session.
+test("parallel sessions are measured on their own, never on each other", async () => {
+  const p = await start({ sessions: { s1: {}, s2: {} } })
+  await p.prompt("s1")
+  await p.prompt("s2")
+  await p.emit("session.execution.started", "s1")
+  await p.emit("session.execution.started", "s2")
+  const parent = exchange("s1")
+  const child = exchange("s2")
+  await p.hooks["http.request"]?.(parent)
+  await p.hooks["http.request"]?.(child)
+  await new Promise((r) => setTimeout(r, 120))
+  await p.hooks["http.response"]?.(parent)
+  await p.hooks["http.response"]?.(child)
+  await p.emit("session.step.streamed", "s1")
+  await new Promise((r) => setTimeout(r, 120))
+  await p.emit("session.step.streamed", "s2")
+  await p.emit("session.execution.succeeded", "s1")
+  await p.emit("session.execution.succeeded", "s2")
+
+  const events = perfEvents().filter((e) => e.model === "opencode/a-free")
+  assert.equal(events.length, 2, "each turn was recorded")
+  const first = events.find((e) => e.inferenceMs !== undefined)
+  assert.ok(first, "the generation was measured")
+  // The parent's generation ended before the child's: its time is the shorter one, and the
+  // child's is not padded with the parent's wait or the other way round.
+  assert.ok(events.every((e) => (e.inferenceMs ?? 0) < 800), "neither turn carries the other's wait")
+})
+
+// A step that never finished streaming is settled where it happens, not left to be counted against
+// whatever the session does next. The turn it belongs to is recorded as a failure, which is what
+// opencode means by a step that failed.
+test("a failed step settles what it had in flight", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  const broken = exchange("s1")
+  await p.hooks["http.request"]?.(broken)
+  await new Promise((r) => setTimeout(r, 70))
+  await p.hooks["http.response"]?.(broken)
+  await p.emit("session.step.failed", "s1")
+  await p.emit("session.execution.interrupted", "s1")
+
+  const events = perfEvents().filter((e) => e.model === "opencode/a-free")
+  assert.equal(events.length, 1, "the turn was recorded")
+  assert.ok((events[0]?.inferenceMs ?? 0) >= 60, `what it had cost is settled (was ${events[0]?.inferenceMs})`)
+})
+
+// A turn with no generation at all (the request failed before the model answered) records no model
+// time rather than a zero that looks like a measurement.
+test("a turn with no generation records no model time", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  await p.emit("session.execution.interrupted", "s1")
+  const events = perfEvents().filter((e) => e.model === "opencode/a-free")
+  assert.equal(events.length, 1)
+  assert.equal(events[0]?.inferenceMs, undefined, "no generation, no time")
+})
+
+// The router's own overhead is recorded apart from the tools: time spent waiting for something
+// that is neither the model nor a tool must not make a fast model look slow.
+test("overhead is recorded apart from the model's time and the tools'", async () => {
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  const primary = exchange("s1")
+  await p.hooks["http.request"]?.(primary)
+  await new Promise((r) => setTimeout(r, 50))
+  await p.hooks["http.response"]?.(primary)
+  await p.emit("session.execution.succeeded", "s1")
+
+  const event = perfEvents().find((e) => e.model === "opencode/a-free")
+  assert.ok(event)
+  // No overhead was added in this turn, so the field is absent rather than a zero that pretends
+  // to be a measurement.
+  assert.equal(event.overheadMs, undefined, "no overhead to record")
+  assert.ok((event.inferenceMs ?? 0) > 0, "the model's own time is there")
+  assert.ok((event.toolMs ?? 0) > 0, "and so is the tools'")
+})
+
+// Nothing of the answer's content is ever written down: the body is never read at all, so a
+// response carrying a secret leaves no trace anywhere the router writes.
+test("the answer's body is never read, and nothing of it is recorded", async () => {
+  const secret = "sk-live-should-never-be-written-anywhere"
+  const p = await start({ sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  const response = new Response(`data: ${secret}\n\n`)
+  const withBody = { sessionID: "s1", kind: "primary", request: new Request("http://127.0.0.1:9/v1/chat/completions", { method: "POST" }), response }
+  await p.hooks["http.request"]?.(withBody)
+  await p.hooks["http.response"]?.(withBody)
+  await new Promise((r) => setTimeout(r, 60))
+  assert.equal(response.body?.locked, false, "opencode's stream was not touched")
+  await p.emit("session.execution.succeeded", "s1")
+
+  const event = perfEvents().find((e) => e.model === "opencode/a-free")
+  assert.ok(event, "the turn was recorded")
+  assert.ok((event.inferenceMs ?? 0) > 0, "the time was measured")
+  assert.ok(!fs.readFileSync(file("performance.jsonl"), "utf8").includes(secret), "none of the body is kept")
+  assert.ok(!logText().includes(secret), "nor in the log")
 })
 
 test("an interrupted turn is recorded as interrupted, not as a failure", async () => {
