@@ -42,6 +42,7 @@ touch -d "2020-01-01" "$work/ranking.json"
 # two minutes, /roomy reports half a window, /silent says nothing of the kind at all. It also records
 # when each answer was sent, so the check can compare the router's hold against the provider's own
 # clock rather than against the shell's.
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const fs = require("fs"), http = require("http")
   const [portFile, sentFile] = process.argv.slice(1)
@@ -72,7 +73,7 @@ node -e '
   server.listen(0, "127.0.0.1", () => fs.writeFileSync(portFile, String(server.address().port)))
 ' "$work/fake.port" "$work/sent.ms" &
 pids="$pids $!"
-for i in 1 2 3 4 5 6 7 8 9 10; do
+for _ in 1 2 3 4 5 6 7 8 9 10; do
   [ -s "$work/fake.port" ] && break
   sleep 0.5
 done
@@ -103,6 +104,7 @@ ids=$(node -e '
   console.log(rows.filter((m) => m.providerID === "opencode" && (m.cost ?? []).every((t) => t.input === 0 && t.output === 0) && m.capabilities?.tools).slice(0, 2).map((m) => m.id).join(" "))
 ' "$work/models.json")
 [ "$(echo "$ids" | wc -w)" -ge 2 ] || { echo "FAIL: fewer than two free tool-calling models in the catalog" >&2; exit 1; }
+# shellcheck disable=SC2016 # Node evaluates this JavaScript template literal; shell expansion is not intended.
 cat >"$work/ranking.json" <<EOF
 { "generatedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)", "models": [
 $(echo "$ids" | tr ' ' '\n' | node -e 'let s=9; for (const l of require("fs").readFileSync(0,"utf8").split("\n").filter(Boolean)) { process.stdout.write(`  { "id": "opencode/${l}", "score": ${s--}, "reason": "e2e quota check", "sources": {} },\n`) }') ] }
@@ -131,6 +133,7 @@ grep -q "e2e-quota " "$work/one.json" || { tail -3 "$work/one.json"; echo "FAIL:
 echo "ok  answered: the turn in flight is not disturbed by what the provider said"
 
 # The provider's own word is in the log and in the state.
+# shellcheck disable=SC2016 # Node evaluates this JavaScript template literal; shell expansion is not intended.
 cool=$(node -e '
   const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
   const c = s.cooldowns?.["opencode/*"]
@@ -197,6 +200,7 @@ oc run --standalone --format json "Reply with exactly: e2e-quota-three" >"$work/
   cat "$work/three.json"; echo "FAIL: a provider that said nothing was held anyway" >&2; exit 1
 }
 grep -q "e2e-quota " "$work/three.json" || { tail -3 "$work/three.json"; echo "FAIL: no reply from the silent provider" >&2; exit 1; }
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
   if (Object.keys(s.cooldowns ?? {}).length) { console.log("FAIL: something was held", JSON.stringify(s.cooldowns)); process.exit(1) }

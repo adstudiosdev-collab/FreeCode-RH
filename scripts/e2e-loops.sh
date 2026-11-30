@@ -65,6 +65,7 @@ stage "fake provider startup"
 # The fake endpoint. It listens on a port the operating system picks and writes it to a file, so no
 # two runs ever fight over a fixed one. A primary request is one that carries tools: auxiliary
 # requests (title, compaction) are answered with plain text.
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const fs = require("fs"), http = require("http")
   const requestsFile = process.argv[1]
@@ -136,7 +137,7 @@ node -e '
   server.listen(0, "127.0.0.1", () => fs.writeFileSync(process.argv[4], String(server.address().port)))
 ' "$work/requests.jsonl" "$work/loop-a.txt" "$work/loop-b.txt" "$work/fake.port" &
 pids="$pids $!"
-for i in 1 2 3 4 5 6 7 8 9 10; do
+for _ in 1 2 3 4 5 6 7 8 9 10; do
   [ -s "$work/fake.port" ] && break
   sleep 0.5
 done
@@ -180,6 +181,7 @@ fi
 : >"$work/requests.jsonl"
 
 pick_models() {
+  # shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
   node -e '
     const document = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
     const rows = document.data ?? document
@@ -239,6 +241,7 @@ fi
 grep -q "RECOVERED" "$work/one.json" || { tail -80 "$work/one.json"; echo "FAIL: the run did not recover" >&2; exit 1; }
 echo "ok  the run recovered"
 
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const fs = require("fs")
   const [file, a, b, repeats] = process.argv.slice(1)
@@ -257,6 +260,7 @@ node -e '
   console.log(`ok  ${stuck} identical calls, then ${after.length} request(s) to the alternative with the notice in the body`)
 ' "$work/requests.jsonl" "${first#*/}" "${second#*/}" 3
 
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const fs = require("fs")
   const state = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))

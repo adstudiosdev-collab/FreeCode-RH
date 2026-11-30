@@ -42,6 +42,7 @@ touch -d "2020-01-01" "$work/ranking.json"
 
 # The slow endpoint. It answers the agent's own request with a stream that takes long enough to be
 # unmistakable, and records when it finished.
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const fs = require("fs"), http = require("http")
   // argv: [node, portFile, every, chunks, doneFile] — with -e the arguments start at 1.
@@ -77,7 +78,7 @@ node -e '
 server.listen(0, "127.0.0.1", () => fs.writeFileSync(portFile, String(server.address().port)))
 ' "$work/fake.port" "$every" "$chunks" "$work/body.ms" &
 pids="$pids $!"
-for i in 1 2 3 4 5 6 7 8 9 10; do
+for _ in 1 2 3 4 5 6 7 8 9 10; do
   [ -s "$work/fake.port" ] && break
   sleep 0.5
 done
@@ -108,6 +109,7 @@ EOF
 [ -s "$work/models.json" ] || { echo "FAIL: no model list from opencode" >&2; exit 1; }
 
 pick() {
+  # shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
   node -e '
     const rows = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).data ?? JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
     const ok = rows.filter((m) => m.providerID === "opencode"

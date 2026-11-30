@@ -7,6 +7,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { spawnSync } from "node:child_process"
+import type { SpawnSyncReturns } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
 const SHELL = fileURLToPath(new URL("../scripts/nixbench-safe-shell.sh", import.meta.url))
@@ -15,6 +16,14 @@ const TEMPLATE = fileURLToPath(new URL("../templates/nixbench-opencode.json", im
 
 function tempDir(prefix: string) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+}
+
+function spawnDiagnostics(run: SpawnSyncReturns<string>) {
+  return [
+    run.error ? `spawnSync.error: ${run.error.message}` : "",
+    run.status === null ? `signal: ${run.signal ?? "unknown"}` : "",
+    run.stderr,
+  ].filter(Boolean).join("\n")
 }
 
 test("sandbox keeps the host worktree path instead of remounting /workspace", () => {
@@ -41,7 +50,7 @@ test("sandbox keeps the host worktree path instead of remounting /workspace", ()
       NIXBENCH_PROMPT: prompt,
     },
   })
-  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.status, 0, spawnDiagnostics(run))
   const args = fs.readFileSync(recorded, "utf8").split("\n")
   const parentDir = args.findIndex((arg, index) => arg === "--dir" && args[index + 1] === path.dirname(isolated))
   assert.notEqual(parentDir, -1)
@@ -104,7 +113,7 @@ exit 0
     OPENCODE_BIN: fake,
   }
   const retried = spawnSync(AGENT, [], { encoding: "utf8", env })
-  assert.equal(retried.status, 0, retried.stderr)
+  assert.equal(retried.status, 0, spawnDiagnostics(retried))
   assert.match(retried.stderr, /retrying after upstream idle timeout/)
   assert.equal(fs.readFileSync(count, "utf8").trim(), "2")
 
@@ -119,7 +128,7 @@ exit 1
 `,
   )
   const rejected = spawnSync(AGENT, [], { encoding: "utf8", env })
-  assert.equal(rejected.status, 1)
+  assert.equal(rejected.status, 1, spawnDiagnostics(rejected))
   assert.equal(fs.readFileSync(count, "utf8").trim(), "1")
   fs.rmSync(root, { recursive: true, force: true })
 })

@@ -53,6 +53,7 @@ done
 echo "ok  every module and the plugin directory are there"
 
 echo "== 2. every module the router loads was copied =="
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const fs = require("fs"), path = require("path")
   const src = path.join(process.argv[1], "src")

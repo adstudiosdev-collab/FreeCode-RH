@@ -66,6 +66,7 @@ stage "fake provider startup"
 
 # The fake endpoint. It listens on a port the operating system picks and writes it to a file, so no
 # two runs ever fight over a fixed one.
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const fs = require("fs"), http = require("http")
   const limit = Number(process.argv[2])
@@ -112,7 +113,7 @@ node -e '
   server.listen(0, "127.0.0.1", () => fs.writeFileSync(process.argv[1], String(server.address().port)))
 ' "$work/fake.port" "$small_limit" "$work/small.txt" "$work/requests.jsonl" &
 pids="$pids $!"
-for i in 1 2 3 4 5 6 7 8 9 10; do
+for _ in 1 2 3 4 5 6 7 8 9 10; do
   [ -s "$work/fake.port" ] && break
   sleep 0.5
 done
@@ -124,6 +125,7 @@ stage "local catalog probe"
 # OpenAI-compatible package the fake endpoint speaks. They come from the catalog opencode itself
 # reported for this run.
 pick_models() {
+  # shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
   node -e '
     const document = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))
     const rows = document.data ?? document
@@ -223,6 +225,7 @@ check_turn() {
 }
 pick_of() { node -e 'const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(s.sessions[process.argv[2]]?.model ?? "")' "$work/state.json" "$1"; }
 said() {
+  # shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
   node -e '
     for (const line of require("fs").readFileSync(process.argv[1], "utf8").split("\n")) {
       try {
@@ -258,6 +261,7 @@ echo "ok  token limit: $small -> $first (retried in the same run)"
 # A rate-window refusal is not a provider outage: the router remembers the ceiling the provider
 # declared instead of suspending the model. That distinction is what lets a later small request use
 # it again while an equally large one goes straight to a model with room.
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const f = process.argv[1], id = process.argv[2], accepted = Number(process.argv[3])
   const learned = JSON.parse(require("fs").readFileSync(f, "utf8")).models?.[id]
@@ -273,6 +277,7 @@ echo "ok  refused: $small learned its $small_limit-token ceiling and the session
 
 stage "turn 2"
 # Clear any cooldowns: the first model ranks first again, but the session stays where it is.
+# shellcheck disable=SC2016 # Node evaluates this JavaScript; shell expansion is not intended.
 node -e '
   const f = process.argv[1], s = JSON.parse(require("fs").readFileSync(f, "utf8"))
   s.cooldowns = {}
