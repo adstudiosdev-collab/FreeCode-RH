@@ -1,0 +1,36 @@
+# FreeCode R.H. notices
+
+FreeCode R.H. is a derivative work prepared from the **opencode-free-router** codebase, which itself originates from:
+
+- **lettland/opencode-free-router** (original upstream, BSD-2-Clause)
+- **dweee/opencode-free-router** (fork used as the direct base, BSD-2-Clause)
+
+The inherited code remains available under the BSD 2-Clause License in the root `LICENSE` file and retains its original copyright notice:
+
+```
+Copyright (c) 2026, Valksor
+```
+
+New, original FreeCode R.H. contributions are made available under the MIT License. See `LICENSES/MIT-CONTRIBUTIONS.txt`.
+
+`src/generation-loops.mts` includes material adapted from **terry2010/opencode-loop-recover** (commit 4600e20cfe5417075d06de026c02f1a462665178), which is licensed under the MIT License. Its source-level notice is retained and its license text is reproduced in `LICENSES/OPENCODE-LOOP-RECOVER-MIT.txt`.
+
+Model scores are derived from public leaderboards:
+- [LMArena](https://lmarena.ai) (`lmarena-ai/leaderboard-dataset`)
+- [Artificial Analysis](https://artificialanalysis.ai)
+
+NixBench screening uses the public corpus from **maximilianpw/nixbench** at a pinned revision (290eb8c18d4a0833fcc3746662ff08766102232c) via GitHub Actions; its own license applies to that external corpus. No NixBench source code is included in this distribution.
+
+No affiliation with OpenCode, LMArena, Artificial Analysis, OpenRouter, NVIDIA, Z.AI, Zhipu AI, ModelScope, Mistral, Groq, Cerebras, Google, Maximilian P., or any model provider is implied.
+
+---
+
+## License summary
+
+The project as a whole is distributed under the **conjunctive** license expression `BSD-2-Clause AND MIT` (SPDX). This means **every recipient must comply with both licenses simultaneously**; it is not a dual-license offering a choice.
+
+- Files inherited from opencode-free-router carry the BSD-2-Clause license (root `LICENSE`).
+- Files added or substantially modified by FreeCode R.H. carry the MIT license (`LICENSES/MIT-CONTRIBUTIONS.txt`).
+- The adapted generation-loop detector carries the MIT license (`LICENSES/OPENCODE-LOOP-RECOVER-MIT.txt`).
+
+All license texts are included in this repository. When redistributing, you must retain the applicable copyright notices, conditions, and disclaimers for each component.

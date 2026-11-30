@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  // opencode-free-router: loaded via OPENCODE_CONFIG by the `opencode-free` wrapper (and the bb agent),
+  // FreeCode R.H.: loaded via OPENCODE_CONFIG by the `opencode-free` wrapper (and the bb agent),
   // merged over your normal opencode config, so plain `opencode` is unaffected. Needs opencode 2.
   // free/auto uses the best generally ranked free model. free/nix uses only a model with a NixBench
   // screening result. free/quality, free/efficient and free/adaptive rank the same free models for

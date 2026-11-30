@@ -5,12 +5,21 @@
 ranking.json
 state.json
 router.log*
+performance.jsonl*
 rank.lock
 cache/
 coverage/
 node_modules/
 __pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
 .compare-runs/
 .DS_Store
+*.tsbuildinfo
 
 .claude/
+
+# Local research notes; not release documentation
+INVESTIGACION_COMUNIDAD.md

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install or upgrade opencode-free-router.
+# Install or upgrade FreeCode R.H. (the install directory remains free-router for upgrades).
 #   ./scripts/install.sh [--bb] [--dir PATH] [--no-rank] [--agent-guidance]
 #     --bb              also register a "Free (auto)" ACP agent in bb (provider acp-free)
 #     --dir             install directory (default: $XDG_CONFIG_HOME/opencode/free-router or ~/.config/opencode/free-router)
@@ -69,7 +69,7 @@ dir=$(cd "$dir" && pwd)
 mkdir -p "$dir/plugin"
 cp "$repo/src/plugin/index.ts" "$dir/plugin/index.ts"
 cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$repo/src/tokens.mts" "$repo/src/agents.mts" \
-   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$repo/src/autonomy.mts" "$repo/src/loops.mts" "$repo/src/quota.mts" "$repo/src/specialty.mts" "$dir/"
+   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$repo/src/autonomy.mts" "$repo/src/loops.mts" "$repo/src/generation-loops.mts" "$repo/src/quota.mts" "$repo/src/specialty.mts" "$dir/"
 rm -f "$dir/plugin.ts" "$dir/plugin.js" "$dir/lib.mjs" "$dir/rank.mjs"
 sed "s|@FREE_ROUTER_DIR@|$dir|" "$repo/bin/opencode-free" >"$dir/opencode-free"
 chmod 755 "$dir/opencode-free"

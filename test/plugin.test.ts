@@ -753,6 +753,7 @@ test("when the event stream ends the next prompt starts a fresh turn", async () 
   writeJSON("state.json", { ...readState(), cooldowns: {} })
   assert.deepEqual(await p.retry("s1", { ...quota, model: "opencode/c-free", attempt: 2 }), IMMEDIATELY)
   assert.equal(count(logText(), "failover "), 2, "the earlier switch did not use up the new turn's budget")
+  await p.cleanup?.()
 })
 
 test("a command-first session (no prompt hook) with only its metadata pick still fails over", async () => {
@@ -835,6 +836,115 @@ test("a failing event stream is logged and leaves every session not busy", async
   assert.ok(logText().split("\n").every((l) => l.length < 300))
   await p.prompt("s1")
   assert.equal(p.calls.switches.length, 1, "routed although the stream said the turn was running")
+  await p.cleanup?.()
+})
+
+test("event stream reconnection uses capped exponential backoff and cleanup cancels the wait", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] })
+  let subscriptions = 0
+  let active = 0
+  let maxActive = 0
+  const p = await start({
+    subscribe: async function* () {
+      subscriptions++
+      active++
+      maxActive = Math.max(maxActive, active)
+      try {
+        throw new Error(`stream down ${subscriptions}`)
+      } finally {
+        active--
+      }
+    },
+  })
+  let stopped = false
+  const stop = async () => {
+    if (stopped) return
+    stopped = true
+    await p.cleanup?.()
+  }
+  try {
+    for (const [index, delay] of [250, 500, 1000, 2000, 4000, 8000, 16000, 30000, 30000].entries()) {
+      await settle()
+      assert.equal(subscriptions, index + 1)
+      assert.match(logText(), new RegExp(`event stream reconnecting in ${delay}ms\\n`))
+      if (index === 8) break
+      mock.timers.tick(delay - 1)
+      await settle()
+      assert.equal(subscriptions, index + 1, "nothing reconnects before the whole delay")
+      mock.timers.tick(1)
+    }
+    assert.equal(maxActive, 1, "a new subscription starts only after the old one is gone")
+
+    await stop()
+    const stoppedAt = subscriptions
+    mock.timers.tick(60_000)
+    await settle()
+    assert.equal(subscriptions, stoppedAt, "cleanup cancels the pending reconnect")
+  } finally {
+    await stop()
+    mock.timers.reset()
+  }
+})
+
+test("an ended event stream reconnects once and events after it are processed", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] })
+  let subscriptions = 0
+  let active = 0
+  let maxActive = 0
+  const p = await start({
+    sessions: { s1: {}, s2: {} },
+    subscribe: async function* ({ signal }) {
+      const own = ++subscriptions
+      active++
+      maxActive = Math.max(maxActive, active)
+      try {
+        if (own === 1) {
+          yield { type: "session.execution.started", data: { sessionID: "s1" } }
+          return
+        }
+        yield { type: "session.execution.started", data: { sessionID: "s2" } }
+        yield { type: "session.execution.succeeded", data: { sessionID: "s2" } }
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve()
+          else signal.addEventListener("abort", () => resolve(), { once: true })
+        })
+      } finally {
+        active--
+      }
+    },
+  })
+  let stopped = false
+  const stop = async () => {
+    if (stopped) return
+    stopped = true
+    await p.cleanup?.()
+  }
+  try {
+    await settle()
+    assert.equal(subscriptions, 1)
+    assert.match(logText(), /event stream ended; reconnecting in 250ms\n/)
+    await p.prompt("s1")
+    assert.equal(p.calls.switches.length, 1, "an ended stream leaves the old session routable")
+
+    mock.timers.tick(249)
+    await settle()
+    assert.equal(subscriptions, 1)
+    mock.timers.tick(1)
+    await settle()
+    assert.equal(subscriptions, 2)
+    await p.prompt("s2")
+    assert.equal(p.calls.switches.length, 2, "the completion received after reconnecting was handled")
+    assert.equal(maxActive, 1, "the subscriptions never overlap")
+
+    await stop()
+    assert.equal(active, 0)
+    mock.timers.tick(60_000)
+    await settle()
+    assert.equal(subscriptions, 2, "cleanup does not allow another subscription")
+  } finally {
+    await stop()
+    mock.timers.reset()
+  }
 })
 
 test("cleanup stops the event stream and disposes every hook", async () => {

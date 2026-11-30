@@ -1,17 +1,17 @@
 {
-  "name": "opencode-free-router",
+  "name": "freecode-rh",
   "version": "0.1.8",
-  "description": "opencode plugin: always run on the best free model available, ranked by LMArena and Artificial Analysis, sticky per session, with automatic failover.",
+  "description": "OpenCode 2 plugin for ranked free-model selection, sticky sessions, automatic failover, and session-aware routing.",
   "private": true,
   "type": "module",
-  "license": "BSD-2-Clause",
-  "homepage": "https://github.com/dweee/opencode-free-router#readme",
+  "license": "BSD-2-Clause AND MIT",
+  "homepage": "https://github.com/adstudiosdev-collab/FreeCode-RH#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dweee/opencode-free-router.git"
+    "url": "git+https://github.com/adstudiosdev-collab/FreeCode-RH.git"
   },
   "bugs": {
-    "url": "https://github.com/dweee/opencode-free-router/issues"
+    "url": "https://github.com/adstudiosdev-collab/FreeCode-RH/issues"
   },
   "keywords": [
     "opencode",
@@ -28,7 +28,9 @@
   "scripts": {
     "test": "node --test test/*.test.ts",
     "test:coverage": "mkdir -p coverage && node --test --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-include-all --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info test/*.test.ts",
+    "test:e2e": "./scripts/e2e-install.sh && ./scripts/e2e-token-limits.sh && ./scripts/e2e-loops.sh && ./scripts/e2e-timing.sh && ./scripts/e2e-quota.sh",
     "check": "tsc",
+    "typecheck": "tsc",
     "lint:sh": "shellcheck scripts/*.sh bin/opencode-free",
     "e2e": "./scripts/e2e-failover.sh"
   },

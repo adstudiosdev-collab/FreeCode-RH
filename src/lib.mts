@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url"
 import { DEFAULT_LOOPS } from "./loops.mts"
 import type { LoopConfig } from "./loops.mts"
 export type { LoopConfig } from "./loops.mts"
+import { DEFAULT_GENERATION_LOOPS } from "./generation-loops.mts"
+import type { GenerationLoopsConfig } from "./generation-loops.mts"
+export type { GenerationLoopsConfig } from "./generation-loops.mts"
 
 // The install directory is wherever these files live (install.sh copies them there);
 // FREE_ROUTER_DIR overrides it, e.g. for an isolated test copy.
@@ -217,6 +220,8 @@ export interface Config {
   allCooling: "fail" | "wait"
   // Noticing a session that keeps asking for the same thing and getting the same answer.
   loops: LoopConfig
+  // Detecting repetition in streaming text/reasoning generation.
+  generationLoops: GenerationLoopsConfig
 }
 
 // User config overrides defaults key by key; the nested maps merge one level deep. A value of the
@@ -246,6 +251,7 @@ export function mergeConfig(user: unknown): Config {
     projects: entries(u.projects, (x) => mergeProject(asObject(x))),
     allCooling: u.allCooling === "wait" ? "wait" : u.allCooling === "fail" ? "fail" : d.allCooling,
     loops: mergeLoops(asObject(u.loops), d.loops),
+    generationLoops: mergeGenerationLoops(asObject(u.generationLoops), d.generationLoops),
   }
 }
 
@@ -279,6 +285,15 @@ const mergeLoops = (u: JsonObject, d: LoopConfig): LoopConfig => ({
   action: u.action === "log" || u.action === "warn" || u.action === "model" ? u.action : d.action,
   cooldownMs: optNumber(u.cooldownMs) ?? d.cooldownMs,
   maxPerSession: optNumber(u.maxPerSession) ?? d.maxPerSession,
+})
+
+// Generation loop detection merges key by key; a wrong value keeps the default.
+const mergeGenerationLoops = (u: JsonObject, d: GenerationLoopsConfig): GenerationLoopsConfig => ({
+  enabled: optBoolean(u.enabled) ?? (u.enabled === "adaptive" ? "adaptive" : d.enabled),
+  maxBuffers: optNumber(u.maxBuffers) ?? d.maxBuffers,
+  staleMs: optNumber(u.staleMs) ?? d.staleMs,
+  text: { ...d.text, ...entries(u.text, optNumber) },
+  reasoning: { ...d.reasoning, ...entries(u.reasoning, optNumber) },
 })
 
 export function loadConfig(dir = DIR) {
@@ -356,6 +371,9 @@ export const DEFAULT_CONFIG: Config = {
   // Off by default: nobody's session is watched for repetition unless they turn it on. See the
   // module: only hashes of a call's arguments and result are ever kept.
   loops: DEFAULT_LOOPS,
+  // Generation streaming loop detection: disabled by default. Can be enabled globally or only
+  // for the "adaptive" mode (which can recover by switching models).
+  generationLoops: DEFAULT_GENERATION_LOOPS,
 }
 
 // ---------- merge-on-write state ----------

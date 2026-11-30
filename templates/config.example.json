@@ -62,5 +62,12 @@
     "action": "model",
     "cooldownMs": 600000,
     "maxPerSession": 3
+  },
+  "generationLoops": {
+    "enabled": false,
+    "maxBuffers": 128,
+    "staleMs": 900000,
+    "text": {},
+    "reasoning": {}
   }
 }

@@ -55,7 +55,7 @@ fi
 mkdir -p "$work/plugin" "$work/probe"
 cp "$repo/src/plugin/index.ts" "$work/plugin/"
 cp "$repo/src/lib.mts" "$repo/src/rank.mts" "$repo/src/tokens.mts" "$repo/src/agents.mts" \
-   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$repo/src/autonomy.mts" "$repo/src/loops.mts" "$repo/src/quota.mts" "$repo/src/specialty.mts" "$work/"
+   "$repo/src/adaptive.mts" "$repo/src/scoring.mts" "$repo/src/performance.mts" "$repo/src/autonomy.mts" "$repo/src/loops.mts" "$repo/src/generation-loops.mts" "$repo/src/quota.mts" "$repo/src/specialty.mts" "$work/"
 # Only the built-in opencode provider counts as free here. `loops.enabled` is deliberately absent:
 # the default (Adaptive only) is part of what this check verifies.
 printf '{"allowProviders":["opencode"],"freeTier":{"opencode":["*"]},"minContext":8000,"maxSwitchesPerTurn":6,"agents":{"enabled":false},"loops":{"minRepeats":3,"cooldownMs":600000}}\n' >"$work/config.json"

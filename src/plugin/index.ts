@@ -20,6 +20,7 @@ import { specialtyScore, useSpecialty, weightsFor } from "../specialty.mts"
 import type { Inflight } from "../autonomy.mts"
 import { digest, findLoop, loopNotice, loopsFor, mayIntervene, observe, withResult } from "../loops.mts"
 import type { LoopCall, LoopFinding } from "../loops.mts"
+import { GenerationLoopManager } from "../generation-loops.mts"
 import { observe as observeQuota, verdict as quotaVerdict, holdUntil as quotaHold, describe as describeQuota, prune as pruneQuota } from "../quota.mts"
 import type { QuotaRecord } from "../quota.mts"
 import type { Headers as HeaderReader } from "../quota.mts"
@@ -59,6 +60,7 @@ import {
   list,
   asObject,
   optString,
+  optNumber,
   errorText,
 } from "../lib.mts"
 import type { Config, Failover, ModelInfo, State, TooLarge } from "../lib.mts"
@@ -227,7 +229,7 @@ interface Chooser {
 const STATE = path.join(DIR, "state.json")
 const RANKING = path.join(DIR, "ranking.json")
 const NIXBENCH_RANKING = path.join(DIR, "nixbench-ranking.json")
-const NIXBENCH_URL = process.env.FREE_ROUTER_NIXBENCH_URL || "https://raw.githubusercontent.com/dweee/opencode-free-router/master/data/nixbench-ranking.json"
+const NIXBENCH_URL = process.env.FREE_ROUTER_NIXBENCH_URL || "https://raw.githubusercontent.com/adstudiosdev-collab/FreeCode-RH/main/data/nixbench-ranking.json"
 const LOG = path.join(DIR, "router.log")
 const LIVE_TTL = 5 * 60e3
 const NIXBENCH_TTL = 6 * 3600e3
@@ -1355,6 +1357,8 @@ const plugin = {
     const loops = createLoopWatch(cfg, turns, sessions, chooser)
     // What the providers say about their own windows, read from their own headers.
     const quota = createQuota()
+    // Generation streaming loop detection (text + reasoning).
+    const generationLoops = new GenerationLoopManager(cfg.generationLoops, log)
     const subagents = createSubagents(ctx, cfg, candidates)
     const timers = new Array<ReturnType<typeof setInterval>>()
 
@@ -1362,6 +1366,8 @@ const plugin = {
       void maybeRefresh(cfg, ctx).catch(() => {})
       // A window that refilled says nothing about the next one: the record is dropped.
       quota.prune()
+      // Prune stale generation-loop buffers.
+      generationLoops.prune()
     }, 5 * 60e3))
 
     // The router's own background work never runs twice of the same kind: one refresh at a time,
@@ -1517,113 +1523,167 @@ const plugin = {
     }
 
     const events = new AbortController()
+    // A dropped subscription is retried on its own, with exponential backoff capped at 30 seconds.
+    const reconnectDelay = (attempt: number) => Math.min(30_000, 250 * 2 ** attempt)
+    // Cleanup wakes this wait immediately. The timer is unref'd as well: even a caller that forgets
+    // cleanup cannot be kept alive by a background reconnect.
+    const waitToReconnect = (ms: number) => new Promise<void>((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer)
+        resolve()
+      }
+      const timer = setTimeout(() => {
+        events.signal.removeEventListener("abort", onAbort)
+        resolve()
+      }, ms)
+      timer.unref()
+      events.signal.addEventListener("abort", onAbort, { once: true })
+    })
     void (async () => {
+      let attempt = 0
       try {
-        for await (const ev of ctx.event.subscribe({ signal: events.signal })) {
+        while (!events.signal.aborted) {
+          let ended = false
           try {
-            const sid = optString(asObject(ev.data).sessionID)
-            if (sid === undefined) continue
-            if (ev.type === "session.deleted") {
-              turns.drop(sid)
-              sizes.forget(sid)
-              timing.forget(sid)
-              // A gone session's record of itself goes with it: nothing of it outlives it.
-              loops.forget(sid)
-              // A gone session is nobody's child anymore, and nobody's parent.
-              childRuns.delete(sid)
-              for (const [child, run] of [...childRuns]) if (run.parentID === sid) childRuns.delete(child)
-            }
-            else if (ev.type === "session.execution.started") {
-              turns.begin(sid)
-              // A child session, remembered with the parent opencode reported for it: only that
-              // makes its run the parent's wait rather than the parent's work.
-              if (!childRuns.has(sid)) {
-                const own = await sessions.info(sid).catch(() => undefined)
-                if (own?.parentID) {
-                  childRuns.set(sid, { parentID: own.parentID, at: Date.now() })
-                  // A subagent child that runs its parent's model draws on the parent's quota. Its
-                  // siblings are the ones running in this conversation now, so the spread is per
-                  // conversation rather than per role: only a session the router already owns is
-                  // touched, and only once, when its turn begins.
-                  await spreadChild(sid, own).catch((e) => log(`WARN subagent spread failed for ${sid}: ${errorText(e).slice(0, 160)}`))
+            for await (const ev of ctx.event.subscribe({ signal: events.signal })) {
+              attempt = 0 // reset on successful event receipt
+            try {
+              const sid = optString(asObject(ev.data).sessionID)
+              if (sid === undefined) continue
+              const mode = turns.of(sid).mode ?? "general"
+              if (ev.type === "session.deleted") {
+                turns.drop(sid)
+                sizes.forget(sid)
+                timing.forget(sid)
+                loops.forget(sid)
+                generationLoops.forgetSession(sid)
+                childRuns.delete(sid)
+                for (const [child, run] of [...childRuns]) if (run.parentID === sid) childRuns.delete(child)
+              }
+              else if (ev.type === "session.execution.started") {
+                turns.begin(sid)
+                if (!childRuns.has(sid)) {
+                  const own = await sessions.info(sid).catch(() => undefined)
+                  if (own?.parentID) {
+                    childRuns.set(sid, { parentID: own.parentID, at: Date.now() })
+                    await spreadChild(sid, own).catch((e) => log(`WARN subagent spread failed for ${sid}: ${errorText(e).slice(0, 160)}`))
+                  }
                 }
               }
-            }
-            else if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(ev.type)) {
-              const t = turns.of(sid)
-              const outcome = ev.type.endsWith(".succeeded")
-                ? "success"
-                : ev.type.endsWith(".interrupted")
-                  ? "interrupted"
-                  : undefined
+              else if (/^session\.execution\.(succeeded|failed|interrupted)$/.test(ev.type)) {
+                const t = turns.of(sid)
+                const outcome = ev.type.endsWith(".succeeded")
+                  ? "success"
+                  : ev.type.endsWith(".interrupted")
+                    ? "interrupted"
+                    : undefined
 
-              if (t.activeModel && outcome) {
-                // The whole turn, the model's own time and the tools' time are kept apart: a
-                // fast model buried in slow tools is not a slow model. So is the router's own
-                // overhead, so a slow provider decision never reads as a slow model either.
-                const { turn, inference, tool, overhead } = timing.split(sid, t.modelStartedAt)
-                recordPerformance({
-                  model: t.activeModel,
-                  outcome,
-                  durationMs: turn,
-                  inferenceMs: inference > 0 ? inference : undefined,
-                  toolMs: tool,
-                  overheadMs: overhead > 0 ? overhead : undefined,
-                  difficulty: t.difficulty,
-                  specialty: t.specialty,
-                })
-              } else timing.forget(sid)
+                if (t.activeModel && outcome) {
+                  const { turn, inference, tool, overhead } = timing.split(sid, t.modelStartedAt)
+                  recordPerformance({
+                    model: t.activeModel,
+                    outcome,
+                    durationMs: turn,
+                    inferenceMs: inference > 0 ? inference : undefined,
+                    toolMs: tool,
+                    overheadMs: overhead > 0 ? overhead : undefined,
+                    difficulty: t.difficulty,
+                    specialty: t.specialty,
+                  })
+                } else timing.forget(sid)
 
-              t.activeModel = undefined
-              t.modelStartedAt = undefined
-              t.busy = false
-              t.at = undefined
-              // This session's run as somebody's child is settled here: the parent's turn is
-              // credited only with what it waited inside its own time.
-              settleChild(sid)
+                t.activeModel = undefined
+                t.modelStartedAt = undefined
+                t.busy = false
+                t.at = undefined
+                settleChild(sid)
+              }
+              else if (ev.type === "session.idle") {
+                turns.of(sid).busy = false
+                settleChild(sid)
+              }
+              else if (ev.type === "session.step.streamed") timing.streamed(sid)
+              else if (ev.type === "session.step.failed") timing.settleOpen(sid)
+              else if (ev.type === "session.tool.input.started") {
+                const d = asObject(ev.data)
+                const callID = optString(d.id)
+                const name = optString(d.name)
+                if (callID !== undefined && name !== undefined) loops.named(sid, callID, name)
+              }
+              else if (ev.type === "session.tool.called") {
+                const d = asObject(ev.data)
+                const callID = optString(d.id)
+                if (callID !== undefined) loops.called(sid, callID, d.input)
+              }
+              else if (ev.type === "session.tool.success") {
+                const d = asObject(ev.data)
+                const callID = optString(d.id)
+                if (callID !== undefined) loops.answered(sid, callID, d.content)
+              }
+              else if (ev.type === "session.tool.failed") {
+                const d = asObject(ev.data)
+                const callID = optString(d.id)
+                if (callID !== undefined) loops.answered(sid, callID, d.content ?? d.error ?? d.resultState ?? "failed")
+              }
+              // Generation streaming: text deltas and ended.
+              else if (ev.type === "session.text.delta") {
+                const d = asObject(ev.data)
+                const aid = optString(d.assistantMessageID)
+                const ordinal = optNumber(d.ordinal)
+                const delta = optString(d.delta)
+                if (aid !== undefined && ordinal !== undefined && delta !== undefined) {
+                  await generationLoops.handleDelta({ sessionID: sid, assistantMessageID: aid, ordinal, delta, type: "text" }, mode)
+                }
+              }
+              else if (ev.type === "session.text.ended") {
+                const d = asObject(ev.data)
+                const aid = optString(d.assistantMessageID)
+                const ordinal = optNumber(d.ordinal)
+                const text = optString(d.text)
+                if (aid !== undefined && ordinal !== undefined && text !== undefined) {
+                  await generationLoops.handleEnded({ sessionID: sid, assistantMessageID: aid, ordinal, text, type: "text" }, mode)
+                }
+              }
+              // Generation streaming: reasoning deltas and ended.
+              else if (ev.type === "session.reasoning.delta") {
+                const d = asObject(ev.data)
+                const aid = optString(d.assistantMessageID)
+                const ordinal = optNumber(d.ordinal)
+                const delta = optString(d.delta)
+                if (aid !== undefined && ordinal !== undefined && delta !== undefined) {
+                  await generationLoops.handleDelta({ sessionID: sid, assistantMessageID: aid, ordinal, delta, type: "reasoning" }, mode)
+                }
+              }
+              else if (ev.type === "session.reasoning.ended") {
+                const d = asObject(ev.data)
+                const aid = optString(d.assistantMessageID)
+                const ordinal = optNumber(d.ordinal)
+                const text = optString(d.text)
+                if (aid !== undefined && ordinal !== undefined && text !== undefined) {
+                  await generationLoops.handleEnded({ sessionID: sid, assistantMessageID: aid, ordinal, text, type: "reasoning" }, mode)
+                }
+              }
+            } catch (e) {
+              log(`event ${ev.type} failed: ${errorText(e).slice(0, 200)}`)
             }
-            else if (ev.type === "session.idle") {
-              turns.of(sid).busy = false
-              settleChild(sid)
             }
-            // The step's generation is over: whatever request this session had in flight is
-            // complete, so its time is counted now, before any tool of that step runs.
-            else if (ev.type === "session.step.streamed") timing.streamed(sid)
-            // A step that never finished streaming still cost the model its time: it is settled
-            // here rather than left to be counted against whatever comes next.
-            else if (ev.type === "session.step.failed") timing.settleOpen(sid)
-            // What a session asked a tool for, and what came back: the two halves of one call,
-            // hashed. Neither half is kept. The tool's name comes from the event that announces
-            // the call, so two tools with the same arguments are not the same call.
-            else if (ev.type === "session.tool.input.started") {
-              const d = asObject(ev.data)
-              const callID = optString(d.id)
-              const name = optString(d.name)
-              if (callID !== undefined && name !== undefined) loops.named(sid, callID, name)
-            }
-            else if (ev.type === "session.tool.called") {
-              const d = asObject(ev.data)
-              const callID = optString(d.id)
-              if (callID !== undefined) loops.called(sid, callID, d.input)
-            }
-            else if (ev.type === "session.tool.success") {
-              const d = asObject(ev.data)
-              const callID = optString(d.id)
-              if (callID !== undefined) loops.answered(sid, callID, d.content)
-            }
-            // A tool that fails the same way over and over is a loop too.
-            else if (ev.type === "session.tool.failed") {
-              const d = asObject(ev.data)
-              const callID = optString(d.id)
-              if (callID !== undefined) loops.answered(sid, callID, d.content ?? d.error ?? d.resultState ?? "failed")
-            }
+            ended = true
           } catch (e) {
-            // Never the event itself: it can carry prompts and provider errors.
-            log(`event ${ev.type} failed: ${errorText(e).slice(0, 200)}`)
+            if (events.signal.aborted) break
+            // Never the stream itself: events can carry prompts and provider responses.
+            log(`event stream failed: ${errorText(e).slice(0, 200)}`)
           }
+          if (events.signal.aborted) break
+
+          // Busy state belongs to a live stream. Clear it before waiting, not after the backoff.
+          turns.idleAll()
+          generationLoops.markDiscontinuous()
+          const delay = reconnectDelay(attempt)
+          attempt++
+          if (ended) log(`event stream ended; reconnecting in ${delay}ms`)
+          else log(`event stream reconnecting in ${delay}ms`)
+          await waitToReconnect(delay)
         }
-      } catch (e) {
-        if (!events.signal.aborted) log(`event stream failed: ${errorText(e).slice(0, 200)}`)
       } finally {
         turns.idleAll()
       }

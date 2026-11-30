@@ -1,6 +1,6 @@
 name: release
 
-# Every push to master that changes shipped code cuts a release — no hand-made
+# Every push to main that changes shipped code cuts a release — no hand-made
 # tags. The first release ships package.json's version as-is; after that, a
 # `[major]` or `[minor]` marker in any shipped commit subject since the last tag
 # opts into that bump, and anything else cuts a patch. A manual run can force a
@@ -11,7 +11,7 @@ name: release
 
 on:
   push:
-    branches: [master]
+    branches: [main]
     paths:
       - "src/**"
       - "bin/**"
@@ -44,12 +44,12 @@ env:
 jobs:
   plan:
     name: plan
-    # Only master releases: the release commit is pushed as HEAD:master, and a
-    # manual run from a branch ahead of master would fast-forward it. The version
+    # Only main releases: the release commit is pushed as HEAD:main, and a
+    # manual run from a branch ahead of main would fast-forward it. The version
     # commit is pushed with GITHUB_TOKEN, which never retriggers workflows; the
     # committer check is the second net should that ever be a PAT.
     if: >-
-      github.ref == 'refs/heads/master' &&
+      github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
       github.event.head_commit.committer.name != 'github-actions[bot]')
     runs-on: ubuntu-latest
@@ -165,6 +165,7 @@ jobs:
             sed -i -E "0,/\"version\": *\"[^\"]*\"/s//\"version\": \"$VERSION\"/" package.json
             # A version whose section was written by hand (the first release) is
             # released as written; otherwise the Unreleased entries move under it.
+            # The initial CHANGELOG.md references "opencode-free-router"; keep that history.
             if ! grep -q "^## $VERSION " CHANGELOG.md; then
               entries="$RUNNER_TEMP/entries.md"
               awk '/^## Unreleased/ { f = 1; next } f && /^## / { exit } f' CHANGELOG.md | trim >"$entries"
@@ -187,11 +188,11 @@ jobs:
             fi
             git add package.json CHANGELOG.md
             git diff --cached --quiet || git commit --quiet -m "release: $tag"
-            git tag -a "$tag" -m "opencode-free-router $tag"
+            git tag -a "$tag" -m "FreeCode R.H. $tag"
             # The version commit and its tag land together or not at all. If master
             # moved during this run the push is rejected, and the run queued behind
             # this one releases the combined changes instead.
-            git push --atomic origin HEAD:master "refs/tags/$tag"
+            git push --atomic origin HEAD:main "refs/tags/$tag"
           fi
           awk -v head="## $VERSION " 'index($0, head) == 1 { f = 1; next } f && /^## / { exit } f' CHANGELOG.md |
             trim >"$RUNNER_TEMP/notes.md"
@@ -205,4 +206,4 @@ jobs:
           flags=()
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
           gh release create "$tag" --verify-tag \
-            --title "opencode-free-router $tag" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+            --title "FreeCode R.H. $tag" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"

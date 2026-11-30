@@ -8,8 +8,7 @@
 #      needs to make (a missing one means opencode loads nothing at all);
 #   3. run opencode once with that plugin, to prove it loads;
 #   4. uninstall it again and verify the user files survived;
-#   5. verify the established installations' sources still have their earlier mtimes, i.e. that
-#      nothing outside the temporary directory was written.
+#   5. verify the repository sources were not modified (checksum before/after).
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -29,22 +28,25 @@ mkdir -p "$work/fakebin"
 printf '#!/bin/sh\necho "opencode v2.4.2"\n' >"$work/fakebin/opencode"
 chmod 755 "$work/fakebin/opencode"
 
+# Isolate HOME and XDG so the installer and opencode never touch the user's real config.
+export HOME="$work/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export XDG_DATA_HOME="$HOME/.local/share"
+export XDG_STATE_HOME="$HOME/.local/state"
+mkdir -p "$HOME/.local/bin"
+
 dir="$work/install"
-# The established installations, whose sources must keep their own mtimes (see step 5).
-stable=/mnt/d/Proyectos/Programas/opencode-free-router-runtime
-experimental=/mnt/d/Proyectos/Programas/opencode-free-router-experimental
-before=""
+
+# Snapshot source checksums before any operation (step 5).
 snapshot() {
-  for d in "$stable" "$experimental"; do
-    [ -d "$d" ] || continue
-    find "$d" -maxdepth 2 -name '*.mts' -o -maxdepth 2 -name 'index.ts' 2>/dev/null | sort | xargs stat -c '%n %Y' 2>/dev/null || true
-  done
+  find "$repo/src" "$repo/scripts" "$repo/templates" "$repo/bin" "$repo/data" -type f -exec cksum {} + 2>/dev/null | sort
 }
+snapshot >"$work/before-cksum.txt"
 
 echo "== 1. the temporary install =="
 PATH="$work/fakebin:$PATH" sh "$repo/scripts/install.sh" --dir "$dir" --no-rank >"$work/install.txt" 2>&1
 tail -1 "$work/install.txt"
-for m in lib.mts rank.mts tokens.mts agents.mts adaptive.mts scoring.mts performance.mts autonomy.mts loops.mts quota.mts specialty.mts; do
+for m in lib.mts rank.mts tokens.mts agents.mts adaptive.mts scoring.mts performance.mts autonomy.mts loops.mts generation-loops.mts quota.mts specialty.mts; do
   [ -f "$dir/$m" ] || { echo "FAIL: $m was not installed" >&2; exit 1; }
 done
 [ -f "$dir/plugin/index.ts" ] || { echo "FAIL: the plugin directory was not installed" >&2; exit 1; }
@@ -98,24 +100,22 @@ grep -Eqi '127\.0\.0\.1:9|ECONNREFUSED|ConnectionRefused' "$work/run/out.txt" ||
 echo "ok  the plugin loads and free/auto is routed"
 
 echo "== 4. uninstall keeps the user's files =="
-PATH="$work/fakebin:$PATH" sh "$repo/scripts/uninstall.sh" --dir "$dir" >"$work/uninstall.txt" 2>&1
+PATH="$work/fakebin:$PATH" HOME="$HOME" XDG_CONFIG_HOME="$XDG_CONFIG_HOME" sh "$repo/scripts/uninstall.sh" --dir "$dir" >"$work/uninstall.txt" 2>&1
 for f in free.jsonc config.json pins.json providers.env ranker.env nixbench-ranking.json; do
   [ -f "$dir/$f" ] || { echo "FAIL: $f was removed" >&2; exit 1; }
 done
-for m in lib.mts rank.mts tokens.mts agents.mts adaptive.mts scoring.mts performance.mts autonomy.mts loops.mts quota.mts specialty.mts; do
+for m in lib.mts rank.mts tokens.mts agents.mts adaptive.mts scoring.mts performance.mts autonomy.mts loops.mts generation-loops.mts quota.mts specialty.mts; do
   [ -f "$dir/$m" ] && { echo "FAIL: $m was left behind" >&2; exit 1; }
 done
 [ -f "$dir/opencode-free" ] && { echo "FAIL: the wrapper was left behind" >&2; exit 1; }
 echo "ok  the code and the wrapper are gone, the user's files stay"
 
-echo "== 5. nothing outside the temporary directory was written =="
-snapshot >"$work/before.txt"
-PATH="$work/fakebin:$PATH" sh "$repo/scripts/install.sh" --dir "$work/again" --no-rank >/dev/null 2>&1
-snapshot >"$work/after.txt"
-if diff -u "$work/before.txt" "$work/after.txt" >"$work/changed.txt" 2>&1; then
-  echo "ok  the established installations' sources are untouched"
+echo "== 5. repository sources unchanged =="
+snapshot >"$work/after-cksum.txt"
+if diff -u "$work/before-cksum.txt" "$work/after-cksum.txt" >"$work/changed.txt" 2>&1; then
+  echo "ok  the repository sources are untouched"
 else
-  echo "FAIL: an established installation changed:" >&2
+  echo "FAIL: repository source files changed:" >&2
   head -6 "$work/changed.txt" >&2
   exit 1
 fi

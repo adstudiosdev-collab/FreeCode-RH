@@ -1,5 +1,5 @@
 #!/bin/sh
-# Remove opencode-free-router.
+# Remove FreeCode R.H. (the install directory remains free-router for upgrades).
 #   ./scripts/uninstall.sh [--bb] [--dir PATH] [--purge]
 #     --bb     also remove the "free" agent from bb
 #     --purge  also delete your keys, config, pins, ranking and state (the whole install directory)
@@ -49,7 +49,7 @@ if [ "$purge" = 1 ]; then
 else
   # plugin.ts and the .js/.mjs names are what installs from before opencode 2 and the TypeScript port have.
   rm -f "$dir/plugin/index.ts" "$dir/lib.mts" "$dir/rank.mts" "$dir/tokens.mts" "$dir/agents.mts" \
-     "$dir/adaptive.mts" "$dir/scoring.mts" "$dir/performance.mts" "$dir/autonomy.mts" "$dir/loops.mts" "$dir/quota.mts" "$dir/specialty.mts" \
+     "$dir/adaptive.mts" "$dir/scoring.mts" "$dir/performance.mts" "$dir/autonomy.mts" "$dir/loops.mts" "$dir/generation-loops.mts" "$dir/quota.mts" "$dir/specialty.mts" \
      "$dir/plugin.ts" "$dir/plugin.js" "$dir/lib.mjs" "$dir/rank.mjs" "$dir/opencode-free" "$dir/rank.lock"
   # No recursive remove: a plugin directory the user added files to stays.
   rmdir "$dir/plugin" 2>/dev/null || true
