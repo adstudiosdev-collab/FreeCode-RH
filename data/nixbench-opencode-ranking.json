@@ -172,18 +172,6 @@
         "input": 0,
         "output": 0
       },
-      "catalogUpdated": "2026-10-16",
-      "contextTokens": 1048576,
-      "id": "opencode/beam-free",
-      "name": "Beam Free",
-      "releaseDate": "2026-10-05"
-    },
-    {
-      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
-      "catalogCost": {
-        "input": 0,
-        "output": 0
-      },
       "catalogUpdated": "2026-09-22",
       "contextTokens": 200000,
       "id": "opencode/mimo-v2.6-flash-free",
@@ -252,11 +240,11 @@
     "unlistedModels": "treated as lacking a curated coding-agent benchmark and screened before benchmarked candidates"
   },
   "catalog": {
-    "retrievedAt": "Mon, 30 Nov 2026 17:27:16 GMT",
+    "retrievedAt": "Wed, 02 Dec 2026 00:22:52 GMT",
     "url": "https://models.dev/api.json"
   },
   "currentModel": "opencode/hy4-flash-free",
-  "generatedAt": "2026-11-30T17:27:17Z",
+  "generatedAt": "2026-12-02T00:22:52Z",
   "models": [
     {
       "completedAt": "2026-11-24T17:37:44.532272+00:00",
