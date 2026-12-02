@@ -17,19 +17,6 @@
     {
       "availability": "models.dev listing for opencode-go; covered by the OpenCode Go subscription",
       "catalogCost": {
-        "cache_read": 0,
-        "input": 0,
-        "output": 0
-      },
-      "catalogUpdated": "2026-10-16",
-      "contextTokens": 1048576,
-      "id": "opencode-go/beam-free",
-      "name": "Beam Free",
-      "releaseDate": "2026-10-05"
-    },
-    {
-      "availability": "models.dev listing for opencode-go; covered by the OpenCode Go subscription",
-      "catalogCost": {
         "cache_read": 0.0028,
         "input": 0.14,
         "output": 0.28
@@ -74,11 +61,11 @@
   },
   "candidateOrdering": null,
   "catalog": {
-    "retrievedAt": "Mon, 30 Nov 2026 17:27:14 GMT",
+    "retrievedAt": "Wed, 02 Dec 2026 00:22:56 GMT",
     "url": "https://models.dev/api.json"
   },
   "currentModel": "opencode-go/deepseek-v4.1-flash",
-  "generatedAt": "2026-11-30T17:27:14Z",
+  "generatedAt": "2026-12-02T00:22:56Z",
   "models": [
     {
       "completedAt": "2026-10-28T08:05:13.654789+00:00",
