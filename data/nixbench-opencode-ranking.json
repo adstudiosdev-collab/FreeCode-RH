@@ -88,6 +88,18 @@
         "input": 0,
         "output": 0
       },
+      "catalogUpdated": "2026-12-08",
+      "contextTokens": 1048576,
+      "id": "opencode/muse-ember-1.1-free",
+      "name": "Muse Ember 1.1 Free",
+      "releaseDate": "2026-12-08"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
       "catalogUpdated": "2026-12-04",
       "contextTokens": 1048576,
       "id": "opencode/tinsel-alpha-free",
@@ -264,11 +276,11 @@
     "unlistedModels": "treated as lacking a curated coding-agent benchmark and screened before benchmarked candidates"
   },
   "catalog": {
-    "retrievedAt": "Mon, 07 Dec 2026 17:34:17 GMT",
+    "retrievedAt": "Tue, 08 Dec 2026 17:12:34 GMT",
     "url": "https://models.dev/api.json"
   },
   "currentModel": "opencode/hy4-flash-free",
-  "generatedAt": "2026-12-07T17:34:17Z",
+  "generatedAt": "2026-12-08T17:12:35Z",
   "models": [
     {
       "completedAt": "2026-11-24T17:37:44.532272+00:00",
