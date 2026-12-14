@@ -8,11 +8,11 @@
         "input": 0.15,
         "output": 0.6
       },
-      "catalogUpdated": "2026-10-17",
+      "catalogUpdated": "2026-12-14",
       "contextTokens": 1000000,
       "id": "opencode-go/deepseek-v4.1-flash",
-      "name": "DeepSeek V4.1 Flash 1017",
-      "releaseDate": "2026-10-17"
+      "name": "DeepSeek V4.1 Flash 1214",
+      "releaseDate": "2026-12-14"
     },
     {
       "availability": "models.dev listing for opencode-go; covered by the OpenCode Go subscription",
@@ -61,11 +61,11 @@
   },
   "candidateOrdering": null,
   "catalog": {
-    "retrievedAt": "Sun, 13 Dec 2026 20:23:17 GMT",
+    "retrievedAt": "Mon, 14 Dec 2026 23:27:20 GMT",
     "url": "https://models.dev/api.json"
   },
   "currentModel": "opencode-go/deepseek-v4.1-flash",
-  "generatedAt": "2026-12-13T20:23:17Z",
+  "generatedAt": "2026-12-14T23:27:21Z",
   "models": [
     {
       "completedAt": "2026-10-28T08:05:13.654789+00:00",
