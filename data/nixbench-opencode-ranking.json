@@ -88,6 +88,18 @@
         "input": 0,
         "output": 0
       },
+      "catalogUpdated": "2026-12-14",
+      "contextTokens": 200000,
+      "id": "opencode/deepseek-v4.1-flash-free",
+      "name": "DeepSeek V4.1 Flash 1214 Free",
+      "releaseDate": "2026-12-14"
+    },
+    {
+      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
+      "catalogCost": {
+        "input": 0,
+        "output": 0
+      },
       "catalogUpdated": "2026-12-08",
       "contextTokens": 1048576,
       "id": "opencode/muse-ember-1.1-free",
@@ -153,18 +165,6 @@
       "id": "opencode/iceman-free",
       "name": "Iceman Free",
       "releaseDate": "2026-11-06"
-    },
-    {
-      "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
-      "catalogCost": {
-        "input": 0,
-        "output": 0
-      },
-      "catalogUpdated": "2026-10-17",
-      "contextTokens": 200000,
-      "id": "opencode/deepseek-v4.1-flash-free",
-      "name": "DeepSeek V4.1 Flash Free",
-      "releaseDate": "2026-10-17"
     },
     {
       "availability": "models.dev-zero-price for opencode; account access must be checked at run time",
@@ -252,11 +252,11 @@
     "unlistedModels": "treated as lacking a curated coding-agent benchmark and screened before benchmarked candidates"
   },
   "catalog": {
-    "retrievedAt": "Mon, 14 Dec 2026 23:27:27 GMT",
+    "retrievedAt": "Wed, 16 Dec 2026 01:34:17 GMT",
     "url": "https://models.dev/api.json"
   },
   "currentModel": "opencode/hy4-flash-free",
-  "generatedAt": "2026-12-14T23:27:28Z",
+  "generatedAt": "2026-12-16T01:34:17Z",
   "models": [
     {
       "completedAt": "2026-11-24T17:37:44.532272+00:00",
