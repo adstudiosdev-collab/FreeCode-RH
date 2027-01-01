@@ -240,11 +240,11 @@
     "unlistedModels": "treated as lacking a curated coding-agent benchmark and screened before benchmarked candidates"
   },
   "catalog": {
-    "retrievedAt": "Thu, 31 Dec 2026 13:29:55 GMT",
+    "retrievedAt": "Fri, 01 Jan 2027 13:57:53 GMT",
     "url": "https://models.dev/api.json"
   },
   "currentModel": "opencode/hy4-flash-free",
-  "generatedAt": "2026-12-31T13:29:55Z",
+  "generatedAt": "2027-01-01T13:57:53Z",
   "models": [
     {
       "completedAt": "2026-11-24T17:37:44.532272+00:00",
