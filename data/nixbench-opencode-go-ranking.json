@@ -61,11 +61,11 @@
   },
   "candidateOrdering": null,
   "catalog": {
-    "retrievedAt": "Thu, 31 Dec 2026 13:29:51 GMT",
+    "retrievedAt": "Fri, 01 Jan 2027 13:57:56 GMT",
     "url": "https://models.dev/api.json"
   },
   "currentModel": "opencode-go/deepseek-v4.1-flash",
-  "generatedAt": "2026-12-31T13:29:51Z",
+  "generatedAt": "2027-01-01T13:57:56Z",
   "models": [
     {
       "completedAt": "2026-10-28T08:05:13.654789+00:00",
